@@ -29,6 +29,18 @@ async function main() {
       },
     });
     console.log(`Super admin created: ${email} (you must enable MFA on first login)`);
+  } else if (existing.role === 'USER') {
+    // The same email was used on the website first (a customer sign-in creates a USER). The owner's email from .env becomes the super
+    // admin: it gets the admin role and the password from .env. Customer data (accounts, purchases) stays on the same user.
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { role: 'SUPER_ADMIN', passwordHash: await bcrypt.hash(password, 12), isProtected: true, isActive: true, deletedAt: null, emailVerified: true, emailVerifiedAt: existing.emailVerifiedAt ?? new Date() },
+    });
+    console.log(`${email} was a customer account: it is now the super admin (password from .env)`);
+  } else if (process.env.RESET_SUPER_ADMIN_PASSWORD === '1') {
+    // Forgot the super admin password: run once with RESET_SUPER_ADMIN_PASSWORD=1, then remove it again
+    await prisma.user.update({ where: { id: existing.id }, data: { passwordHash: await bcrypt.hash(password, 12), isActive: true, deletedAt: null } });
+    console.log('Super admin password reset to the value in .env');
   } else {
     console.log('Super admin already exists');
   }

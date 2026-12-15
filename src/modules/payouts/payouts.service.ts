@@ -42,6 +42,8 @@ export async function requestPayout(
   userId: string,
   input: { accountId: string; amount: Decimal; asset: string; network: string; walletAddress: string },
 ) {
+  // Admin kill switch "pause payouts"
+  if ((await getSetting('killSwitches')).pausePayouts) throw ApiError.unprocessable('PAYOUTS_PAUSED', 'Payouts are paused for a moment. Try again later.');
   const info = await getPayoutEligibility(userId, input.accountId);
   if (!info.eligible) throw ApiError.unprocessable('NOT_ELIGIBLE', 'Only active funded accounts can request payouts');
   if (!(info.networks as readonly string[]).includes(input.network)) {

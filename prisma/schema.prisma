@@ -623,6 +623,10 @@ model Market {
   // Bumped whenever limits or fees change, stored on every fill for dispute checks.
   riskTierVersion String  @default("v1")
   isEnabled      Boolean  @default(false)
+  // Admin panel: display name, logo (null = default Hyperliquid icon) and the human review flag (an unverified market can not be enabled)
+  displayName    String?
+  logoUrl        String?
+  isVerified     Boolean  @default(false)
   isHalted       Boolean  @default(false)
   // Existing positions may be reduced, but no new exposure is accepted.
   isCloseOnly    Boolean  @default(false)
@@ -1207,4 +1211,21 @@ model PlatformSetting {
   key       String   @id
   value     Json
   updatedAt DateTime @updatedAt
+}
+// Generic record of the admin console (tickets, announcements, coupons, approvals, KYC cases, alerts, logs ...).
+// Generic record of the admin console (tickets, announcements, coupons, approvals, KYC cases, alerts, logs ...).
+// "resource" = the console resource name, "ref" = the human id shown in the console (TIC-01, CP-02 ...).
+model AdminRecord {
+  id        String   @id @default(uuid()) @db.Uuid
+  resource  String
+  ref       String
+  status    String   @default("")
+  data      Json     @default("{}")
+  version   Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([resource, ref])
+  @@index([resource, status])
+  @@index([resource, createdAt])
 }

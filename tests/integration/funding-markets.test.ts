@@ -153,7 +153,7 @@ describe('market sync (Hyperliquid metadata)', () => {
     expect(await syncMarkets()).toBe(2);
     const btc = await prisma.market.findUniqueOrThrow({ where: { symbol: 'BTC' } });
     expect(btc.hlKey).toBe('BTC');
-    expect(btc.isEnabled).toBe(true);
+    expect(btc.isEnabled).toBe(false); // new markets wait for an admin to verify and enable them
     expect(btc.maxLeverage).toBe(10); // min(Hyperliquid 40, reviewed 10)
     expect(btc.maxNotionalUsd?.toString()).toBe('1000000');
     expect(btc.pricePrecision).toBe(1);

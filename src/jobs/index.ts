@@ -1,3 +1,4 @@
+import { recordJobRun, registerJob } from './job-registry';
 import cron from 'node-cron';
 import { env, fundingEnabled } from '../config/env';
 import { logger } from '../config/logger';
@@ -40,15 +41,20 @@ async function withJobLock<T>(name: string, fn: () => Promise<T>, timeoutMs = 12
 
 // Runs a job and logs failures instead of crashing the process. Scheduled (cron) jobs run under the database lock.
 function safe(name: string, fn: () => Promise<void>) {
+  // The admin "Jobs" page lists the jobs, shows their last run and can run one now
+  registerJob(name, fn);
   return async () => {
+    const started = Date.now();
     try {
       const ran = await withJobLock(`job:${name}`, async () => {
         await fn();
         return true;
       });
       if (ran === null) logger.debug({ job: name }, 'Background job skipped: another instance is running it');
+      else recordJobRun(name, 'ok', Date.now() - started);
     } catch (err) {
       logger.error({ err, job: name }, 'Background job failed');
+      recordJobRun(name, 'failed', Date.now() - started, (err as Error).message);
     }
   };
 }

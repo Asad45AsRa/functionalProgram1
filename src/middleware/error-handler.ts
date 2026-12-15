@@ -1,6 +1,7 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { ApiError } from '../utils/api-error';
+import { recordServerError } from '../modules/admin/console/console.record';
 
 // One error shape for every endpoint, the one the frontend client reads (src/lib/api.ts):
 // { code, message, requestId, details? }  + an "x-request-id" header.
@@ -24,5 +25,7 @@ export function errorHandler(err: FastifyError | Error, req: FastifyRequest, rep
   }
 
   req.log.error({ err }, 'Unhandled error');
+  // Shown on the admin "Error log" page (grouped by message)
+  recordServerError('Trading API', `${req.method} ${req.routeOptions?.url ?? req.url.split('?')[0]}: ${err.message}`, String(req.id));
   return send(reply, req, 500, 'INTERNAL', 'Internal server error');
 }

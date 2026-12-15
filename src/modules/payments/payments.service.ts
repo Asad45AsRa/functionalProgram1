@@ -67,6 +67,8 @@ function fundedCapError(current: string, requested: number) {
 // Pay-what-you-choose checkout: product + fee (+ the Capital Your Way choices) -> purchase with the FROZEN accepted quote -> invoice.
 // The price, size and rules are always computed here; nothing the browser shows is trusted.
 export async function createProductCheckout(userId: string, input: { product: ProductKey; amount: number; custom?: Partial<ProductRules> }) {
+  // Admin kill switch "pause purchases"
+  if ((await getSetting('killSwitches')).pausePurchases) throw ApiError.unprocessable('PURCHASES_PAUSED', 'Purchases are paused for a moment. Try again later.');
   const q = quote(input.product, input.amount, input.custom);
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
   if (!user.emailVerified) throw ApiError.forbidden('Please verify your email before buying');
@@ -115,6 +117,8 @@ export async function createProductCheckout(userId: string, input: { product: Pr
 // Legacy fixed-plan checkout ({ planId }). Only approved fixed plans (CHK-07): active, not a product placeholder row, a real
 // size and price, inside the per-account ceiling. Activation applies the same caps again.
 export async function createCheckout(userId: string, planId: string) {
+  // Admin kill switch "pause purchases"
+  if ((await getSetting('killSwitches')).pausePurchases) throw ApiError.unprocessable('PURCHASES_PAUSED', 'Purchases are paused for a moment. Try again later.');
   const [user, plan] = await Promise.all([
     prisma.user.findUniqueOrThrow({ where: { id: userId } }),
     prisma.plan.findUnique({ where: { id: planId } }),

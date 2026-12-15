@@ -6,8 +6,6 @@ import { ApiError } from '../../utils/api-error';
 import { parse } from '../../utils/validate';
 import { audit } from '../audit/audit.service';
 import { getHealth } from '../health/health.service';
-import { priceFeed } from '../markets/price-feed';
-import { syncMarkets } from '../markets/market.service';
 import * as payouts from '../payouts/payouts.service';
 import { lockAccount } from '../risk/risk.service';
 import { SETTING_DEFAULTS, getSetting, saveSetting, type SettingKey } from '../settings/settings.service';
@@ -15,6 +13,10 @@ import { adminStaffRoutes } from './admin.staff.routes';
 import { updatePlanVersioned } from '../plans/plan-versioning';
 import { adminRiskRoutes } from '../risk/risk.admin.routes';
 import { adminRbacRoutes } from '../rbac/rbac.routes';
+import { adminMarketRoutes } from './admin.markets.routes';
+import { adminViewRoutes } from './admin.views.routes';
+import { adminAffiliateRoutes } from '../affiliates/affiliates.admin.routes';
+import { adminConsoleRoutes } from './console/console.routes';
 
 const page = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -45,6 +47,14 @@ export async function adminRoutes(app: FastifyInstance) {
   await app.register(adminRiskRoutes, { prefix: '/risk' });
   // Permission catalog + customer portal management
   await app.register(adminRbacRoutes, { prefix: '/rbac' });
+  // Market management (all Hyperliquid markets, logos, verify / enable) and read-only trader / affiliate dashboards by id
+  await app.register(adminMarketRoutes, { prefix: '/markets' });
+  await app.register(adminViewRoutes);
+  // Affiliate admin (affiliates, referrals, commissions, payouts, giveaways)
+  await app.register(adminAffiliateRoutes);
+  // The console API for every other admin page (see console/console.routes.ts). Registered last: its generic /:resource routes only
+  // answer names that no route above owns. The older endpoints that used the same paths live under /legacy/....
+  await app.register(adminConsoleRoutes);
 
   // ------------------------------ Dashboard ----------------------------
   app.get('/dashboard', { preHandler: requireAccess('overview') }, async () => {
@@ -91,17 +101,17 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   // -------------------------------- Plans ------------------------------
-  app.get('/plans', { preHandler: requireAccess('plans') }, async () =>
+  app.get('/legacy/plans', { preHandler: requireAccess('plans') }, async () =>
     prisma.plan.findMany({ orderBy: { accountSize: 'asc' } }),
   );
 
-  app.post('/plans', { preHandler: requireAccess('plans', 'manage') }, async (req, reply) => {
+  app.post('/legacy/plans', { preHandler: requireAccess('plans', 'manage') }, async (req, reply) => {
     const plan = await prisma.plan.create({ data: parse(planSchema, req.body) });
     await audit({ actorId: req.user!.id, action: 'plan.created', entity: 'Plan', entityId: plan.id });
     return reply.status(201).send(plan);
   });
 
-  app.patch('/plans/:id', { preHandler: requireAccess('plans', 'manage') }, async (req) => {
+  app.patch('/legacy/plans/:id', { preHandler: requireAccess('plans', 'manage') }, async (req) => {
     const { id } = parse(idParams, req.params);
     // A rule change on a plan that accounts or purchases already use creates a NEW rule version (existing accounts keep their rules)
     const result = await updatePlanVersioned(id, parse(planSchema.partial(), req.body));
@@ -115,52 +125,8 @@ export async function adminRoutes(app: FastifyInstance) {
     return { ...result.plan, versioned: result.versioned, previousPlanId: result.previousPlanId ?? null };
   });
 
-  // ------------------------------- Markets -----------------------------
-  app.get('/markets', { preHandler: requireAccess('markets') }, async () =>
-    prisma.market.findMany({ orderBy: { symbol: 'asc' } }),
-  );
-
-  app.post('/markets/sync', { preHandler: requireAccess('markets', 'manage', 'market.sync') }, async (req) => {
-    const synced = await syncMarkets();
-    await audit({ actorId: req.user!.id, action: 'market.synced', metadata: { synced } });
-    return { synced };
-  });
-
-  app.patch('/markets/:id', { preHandler: requireAccess('markets', 'manage') }, async (req) => {
-    const { id } = parse(idParams, req.params);
-    const body = parse(
-      z.object({
-        isEnabled: z.boolean().optional(),
-        isHalted: z.boolean().optional(),
-        // Close-only: existing positions can be reduced, no new exposure
-        isCloseOnly: z.boolean().optional(),
-        maxLeverage: z.number().int().min(1).max(200).optional(),
-        // Reviewed limits (null removes the per-symbol cap)
-        maxNotionalUsd: z.number().positive().nullable().optional(),
-        minNotionalUsd: z.number().min(0).optional(),
-        // Per-market fee override (rate of notional, 0.0004 = 0.04 percent). null = use the fee group.
-        makerFeeRate: z.number().min(0).max(0.1).nullable().optional(),
-        takerFeeRate: z.number().min(0).max(0.1).nullable().optional(),
-        requireMarkConfirm: z.boolean().optional(),
-        fundingSupported: z.boolean().optional(),
-        marketType: z.enum(['CRYPTO', 'EQUITY', 'COMMODITY', 'INDEX', 'FX']).optional(),
-      }),
-      req.body,
-    );
-    // Any change to limits or fees starts a new version, stored on every later fill
-    const limitsChanged = Object.keys(body).some((k) => !['isEnabled', 'isHalted'].includes(k));
-    const market = await prisma.market.update({
-      where: { id },
-      data: { ...body, ...(limitsChanged ? { riskTierVersion: `admin-${Date.now()}` } : {}) },
-    });
-    if (market.isEnabled) priceFeed.track(market.symbol, market.hlKey);
-    else priceFeed.untrack(market.symbol);
-    await audit({ actorId: req.user!.id, action: 'market.updated', entity: 'Market', entityId: id, metadata: body });
-    return market;
-  });
-
   // ------------------------------ Accounts -----------------------------
-  app.get('/accounts', { preHandler: requireAccess('accounts') }, async (req) => {
+  app.get('/legacy/accounts', { preHandler: requireAccess('accounts') }, async (req) => {
     const { page: p, pageSize } = parse(page, req.query);
     const status = (req.query as { status?: string }).status;
     const where = status ? { status: status as 'ACTIVE' } : {};
@@ -178,7 +144,7 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   // Manual lock: closes positions and disables the account
-  app.post('/accounts/:id/lock', { preHandler: requireAccess('accounts', 'manage', 'account.override') }, async (req) => {
+  app.post('/legacy/accounts/:id/lock', { preHandler: requireAccess('accounts', 'manage', 'account.override') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const { reason } = parse(z.object({ reason: z.string().min(3) }), req.body);
     await lockAccount(id, 'DISABLED', 'MANUAL_LOCK', reason, { reason }, req.user!.id);
@@ -186,7 +152,7 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   // Full ledger of an account (transparency for admins)
-  app.get('/accounts/:id/ledger', { preHandler: requireAccess('ledger') }, async (req) => {
+  app.get('/legacy/accounts/:id/ledger', { preHandler: requireAccess('ledger') }, async (req) => {
     const { id } = parse(idParams, req.params);
     return prisma.ledgerEntry.findMany({ where: { accountId: id }, orderBy: { createdAt: 'desc' }, take: 200 });
   });
@@ -207,38 +173,38 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   // ------------------------------- Payouts -----------------------------
-  app.get('/payouts', { preHandler: requireAccess('payouts') }, async (req) => {
+  app.get('/legacy/payouts', { preHandler: requireAccess('payouts') }, async (req) => {
     const status = (req.query as { status?: 'REQUESTED' }).status;
     return payouts.listPayoutsForAdmin(status);
   });
-  app.post('/payouts/:id/approve', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
+  app.post('/legacy/payouts/:id/approve', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
     await payouts.approvePayout(parse(idParams, req.params).id, req.user!.id);
     return { ok: true };
   });
-  app.post('/payouts/:id/reject', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
+  app.post('/legacy/payouts/:id/reject', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
     const { reason } = parse(z.object({ reason: z.string().min(3) }), req.body);
     await payouts.rejectPayout(parse(idParams, req.params).id, req.user!.id, reason);
     return { ok: true };
   });
-  app.post('/payouts/:id/sent', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
+  app.post('/legacy/payouts/:id/sent', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
     const { txHash } = parse(z.object({ txHash: z.string().min(10).max(128) }), req.body);
     await payouts.markPayoutSent(parse(idParams, req.params).id, req.user!.id, txHash);
     return { ok: true };
   });
-  app.post('/payouts/:id/confirm', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
+  app.post('/legacy/payouts/:id/confirm', { preHandler: requireAccess('payouts', 'manage', 'payout.approve') }, async (req) => {
     await payouts.confirmPayout(parse(idParams, req.params).id, req.user!.id);
     return { ok: true };
   });
 
   // ------------------------------ Affiliates ---------------------------
-  app.get('/commissions', { preHandler: requireAccess('affiliate-payouts') }, async () =>
+  app.get('/legacy/commissions', { preHandler: requireAccess('affiliate-payouts') }, async () =>
     prisma.commission.findMany({
       include: { affiliate: { select: { email: true } } },
       orderBy: { createdAt: 'desc' },
       take: 200,
     }),
   );
-  app.patch('/commissions/:id', { preHandler: requireAccess('affiliate-payouts', 'manage', 'payout.approve') }, async (req) => {
+  app.patch('/legacy/commissions/:id', { preHandler: requireAccess('affiliate-payouts', 'manage', 'payout.approve') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const { status } = parse(z.object({ status: z.enum(['APPROVED', 'PAID', 'REJECTED']) }), req.body);
     await prisma.commission.update({ where: { id }, data: { status } });
@@ -247,10 +213,10 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   // ---------------------- Website content (FAQ, rules) -----------------
-  app.get('/content', { preHandler: requireAccess('cms') }, async () =>
+  app.get('/legacy/content', { preHandler: requireAccess('cms') }, async () =>
     prisma.contentBlock.findMany({ orderBy: { key: 'asc' } }),
   );
-  app.put('/content/:key', { preHandler: requireAccess('cms', 'manage') }, async (req) => {
+  app.put('/legacy/content/:key', { preHandler: requireAccess('cms', 'manage') }, async (req) => {
     const { key } = req.params as { key: string };
     const body = parse(z.object({ title: z.string().optional(), data: z.any() }), req.body);
     const block = await prisma.contentBlock.upsert({
@@ -262,24 +228,11 @@ export async function adminRoutes(app: FastifyInstance) {
     return block;
   });
 
-  // ---------------------------- Platform settings ----------------------
-  app.get('/settings', { preHandler: requireAccess('settings') }, async () => ({
-    trading: await getSetting('trading'),
-    payout: await getSetting('payout'),
-    affiliate: await getSetting('affiliate'),
-    site: await getSetting('site'),
-  }));
-  app.put('/settings/:key', { preHandler: requireAccess('settings', 'manage', 'settings.edit') }, async (req) => {
-    const { key } = req.params as { key: string };
-    if (!(key in SETTING_DEFAULTS)) throw ApiError.notFound('Unknown setting');
-    const value = parse(z.record(z.any()), req.body);
-    await saveSetting(key as SettingKey, value);
-    await audit({ actorId: req.user!.id, action: 'settings.updated', entity: 'PlatformSetting', entityId: key, metadata: value });
-    return { ok: true };
-  });
+  // Platform settings: GET /settings and PUT /settings/:key now live in console/console.routes.ts. They answer the console form AND the
+  // plain engine settings (trading, payout, affiliate, site) with the same URLs and results as before.
 
   // ------------------------------ Audit logs ---------------------------
-  app.get('/audit-logs', { preHandler: requireAccess('audit-logs') }, async (req) => {
+  app.get('/legacy/audit-logs', { preHandler: requireAccess('audit-logs') }, async (req) => {
     const { page: p, pageSize } = parse(page, req.query);
     const [items, total] = await Promise.all([
       prisma.auditLog.findMany({

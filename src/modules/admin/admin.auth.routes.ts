@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import type { FastifyInstance } from 'fastify';
 import { authenticator } from 'otplib';
 import { z } from 'zod';
-import { env } from '../../config/env';
+import { env, fixedLoginCode } from '../../config/env';
 import { prisma } from '../../config/prisma';
 import { requireStaff } from '../../middleware/auth';
 import { ApiError } from '../../utils/api-error';
@@ -59,7 +59,9 @@ export async function adminAuthRoutes(app: FastifyInstance) {
     if (!user || user.role === 'USER' || !user.isActive || user.deletedAt || !user.mfaSecret) {
       throw new ApiError(401, 'BAD_CODE', 'That code is not correct.');
     }
-    if (!authenticator.check(code, decrypt(user.mfaSecret))) {
+    // Testing: FIXED_LOGIN_CODE (never in production) is accepted for staff too, same as for customers. Remove it from .env to go back to the app code.
+    const fixedOk = !!fixedLoginCode && code === fixedLoginCode;
+    if (!fixedOk && !authenticator.check(code, decrypt(user.mfaSecret))) {
       await audit({ actorId: user.id, action: 'admin.2fa.failed', ip: req.ip });
       throw new ApiError(401, 'BAD_CODE', 'That code is not correct.');
     }

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { env, isProd } from '../../config/env';
 import { prisma } from '../../config/prisma';
 import { requirePortal } from '../../middleware/auth';
+import { recordWebhook } from '../admin/console/console.record';
 import { ApiError } from '../../utils/api-error';
 import { parse } from '../../utils/validate';
 import { verifyPlisioSignature } from './plisio.client';
@@ -68,13 +69,26 @@ export async function paymentRoutes(app: FastifyInstance) {
   app.post('/plisio/callback', async (req) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
 
+    const hook = { provider: 'plisio', event: `invoice.${String(body.status ?? 'update')}`, reference: String(body.txn_id ?? body.order_number ?? '') };
     if (!verifyPlisioSignature(body, env.PLISIO_API_KEY)) {
+      recordWebhook({ ...hook, signature: 'invalid', status: 'denied', error: 'Signature check failed' });
       throw ApiError.badRequest('Invalid signature');
     }
 
     const orderNumber = String(body.order_number ?? '');
     const purchase = await prisma.purchase.findUnique({ where: { id: orderNumber } }).catch(() => null);
-    if (purchase) await service.syncPurchaseWithPlisio(purchase.id);
+    if (purchase) {
+      try {
+        await service.syncPurchaseWithPlisio(purchase.id);
+        recordWebhook({ ...hook, signature: 'valid', status: purchase.status === 'PAID' ? 'ignored-duplicate' : 'processed', error: purchase.status === 'PAID' ? 'Already handled' : '' });
+      } catch (err) {
+        // Shown on the admin "Webhook log" page, where staff can replay it
+        recordWebhook({ ...hook, signature: 'valid', status: 'failed', error: (err as Error).message });
+        throw err;
+      }
+    } else {
+      recordWebhook({ ...hook, signature: 'valid', status: 'failed', error: 'No purchase matches this order number' });
+    }
 
     // Always answer 200 once the signature is valid so Plisio stops retrying
     return { ok: true };

@@ -24,7 +24,7 @@ export const MARKET_CATALOG: Record<string, CatalogEntry> = {
   ETH: { marketType: 'CRYPTO', maxLeverage: 10, maxNotionalUsd: 1_000_000 },
   SOL: { marketType: 'CRYPTO', maxLeverage: 10, maxNotionalUsd: 300_000 },
   // Other launch-whitelist majors (spec section 5): 5x and 150,000 USD per symbol.
-  // They are only synced when the symbol is listed in LAUNCH_SYMBOLS (default: BTC, ETH).
+  // They are synced like every other market and stay disabled until an admin verifies and enables them.
   HYPE: { marketType: 'CRYPTO', maxLeverage: 5, maxNotionalUsd: 150_000 },
   XRP: { marketType: 'CRYPTO', maxLeverage: 5, maxNotionalUsd: 150_000 },
   DOGE: { marketType: 'CRYPTO', maxLeverage: 5, maxNotionalUsd: 150_000 },

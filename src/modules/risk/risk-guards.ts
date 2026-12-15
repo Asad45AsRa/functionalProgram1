@@ -128,14 +128,18 @@ export interface RiskUsageInput {
   // Loss below the Starting Trading Power and the static drawdown limit (both in dollars)
   drawdown: Decimal;
   drawdownLimit: Decimal;
+  // The rule of the effective (higher) floor from computeFloors. When given, `binding` reports exactly this rule, so the API
+  // never shows two different binding rules (QA 01: once both limits are exceeded both usages are capped at 100 and tie).
+  effectiveRule?: 'DAILY_LOSS' | 'MAX_DRAWDOWN';
 }
 
 export interface RiskUsage {
   // 0 to 100: how much of each allowance is used
   dailyUsedPct: Decimal;
   staticUsedPct: Decimal;
-  // The larger of the two (the rule that is closer to failing the account)
+  // The larger of the two capped usages (drives the level / progress bars)
   usedPct: Decimal;
+  // The binding rule: the effective-floor rule when known (canonical), otherwise the rule with the larger usage
   binding: 'DAILY_LOSS' | 'MAX_DRAWDOWN';
   level: RiskLevel;
 }
@@ -162,5 +166,6 @@ export function riskUsage(input: RiskUsageInput): RiskUsage {
   // On a tie the static rule is reported, the same tie rule as the floors
   const staticBinds = staticUsedPct.gte(dailyUsedPct);
   const usedPct = staticBinds ? staticUsedPct : dailyUsedPct;
-  return { dailyUsedPct, staticUsedPct, usedPct, binding: staticBinds ? 'MAX_DRAWDOWN' : 'DAILY_LOSS', level: levelOf(usedPct) };
+  const binding = input.effectiveRule ?? (staticBinds ? 'MAX_DRAWDOWN' : 'DAILY_LOSS');
+  return { dailyUsedPct, staticUsedPct, usedPct, binding, level: levelOf(usedPct) };
 }

@@ -6,7 +6,7 @@ import { ApiError } from '../../utils/api-error';
 import { parse } from '../../utils/validate';
 import { audit } from '../audit/audit.service';
 import { getCommissionSummary, getEarnings, getLeaderboard, getOverview, listCommissions, listReferrals } from './affiliates.dashboard';
-import * as payouts from './ffiliates.payouts';
+import * as payouts from './affiliates.payouts';
 import * as perks from './affiliates.perks';
 import { RANGES } from './affiliates.rules';
 import { ensureProfile, getAffiliateSummary, syncAchievements } from './affiliates.service';

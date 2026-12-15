@@ -8,7 +8,7 @@ import { toD } from '../../utils/decimal';
 import { parse } from '../../utils/validate';
 import { audit } from '../audit/audit.service';
 import { getCommissionSummary, getEarnings, getLeaderboard as getAffiliateLeaderboard, getOverview, listCommissions, listReferrals } from '../affiliates/affiliates.dashboard';
-import * as affiliatePayouts from '../affiliates/ffiliates.payouts';
+import * as affiliatePayouts from '../affiliates/affiliates.payouts';
 import * as perks from '../affiliates/affiliates.perks';
 import { RANGES } from '../affiliates/affiliates.rules';
 import { getAffiliateSummary } from '../affiliates/affiliates.service';

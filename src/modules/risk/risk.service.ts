@@ -1,3 +1,4 @@
+import { createRiskDispatcher } from './risk-scheduler';
 import type { AccountStatus, Prisma, RiskEventType } from '@prisma/client';
 import { env, fundingEnabled } from '../../config/env';
 import { logger } from '../../config/logger';
@@ -5,7 +6,7 @@ import { prisma, type Tx } from '../../config/prisma';
 import { Decimal, toD, ZERO } from '../../utils/decimal';
 import { audit } from '../audit/audit.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
-import { priceFeed } from '../markets/price-feed';
+import { priceFeed, type MarkInfo } from '../markets/price-feed';
 import { getSetting } from '../settings/settings.service';
 import { computeAccountSnapshot, type AccountSnapshot } from '../trading/account-snapshot';
 import { recordAccountEvent } from '../trading/account-events';
@@ -86,9 +87,40 @@ function riskInputOf(account: AccountWithPlan, equity: Decimal, estimatedExitFee
 }
 
 // Evidence stored with every risk event (equity, floors, marks and time) so a decision can be reproduced in a dispute.
+// Monitor timing of an evaluation started by the risk monitor (QA 03: reconstruct detection latency from the evidence)
+// Mark tick that triggered an evaluation. Hyperliquid sends no source time with marks, so receive time is the earliest time we can measure.
+type TickInfo = { symbol: string; receivedAt: number; sourceTime: number | null };
+type Timing = { trigger: 'POLL' | 'MARK'; cycleStartedAt: number; tick?: TickInfo };
+const monitorTiming = new Map<string, Timing & { dispatchedAt: number }>();
+
 function evidenceOf(account: AccountWithPlan, result: RiskResult, snapshot: AccountSnapshot): Prisma.InputJsonObject {
+  const timing = monitorTiming.get(account.id);
+  const now = Date.now();
   return {
-    at: new Date().toISOString(),
+    at: new Date(now).toISOString(),
+    // Monitor run start -> pick-up of this account -> decision (absent when the check came from a fill / payout / funding)
+    ...(timing
+      ? {
+          monitor: {
+            trigger: timing.trigger,
+            cycleStartedAt: new Date(timing.cycleStartedAt).toISOString(),
+            dispatchedAt: new Date(timing.dispatchedAt).toISOString(),
+            queueMs: timing.dispatchedAt - timing.cycleStartedAt,
+            evaluationMs: now - timing.dispatchedAt,
+            ...(timing.tick
+              ? {
+                  tick: {
+                    symbol: timing.tick.symbol,
+                    receivedAt: new Date(timing.tick.receivedAt).toISOString(),
+                    sourceTime: timing.tick.sourceTime ? new Date(timing.tick.sourceTime).toISOString() : null,
+                    // Price arrival -> risk decision on this account
+                    tickToDecisionMs: now - timing.tick.receivedAt,
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
     stage: account.stage,
     startingBalance: toD(account.startingBalance).toString(),
     dayStartBalance: toD(account.dayStartBalance).toString(),
@@ -427,27 +459,102 @@ export async function evaluateAccount(accountId: string) {
   void notifyRiskOutcomes(accountId, outcomes);
 }
 
-// Accounts evaluated at the same time by one monitor run (each evaluation is its own transaction with its own account lock)
-const MONITOR_CHUNK = 5;
+// Evaluations running at the same time (each is its own transaction with its own account lock), and how long one 2-second
+// monitor run waits for them before the next run may start (slow ones keep running and are skipped until they finish)
+const MONITOR_CONCURRENCY = 20;
+const MONITOR_MAX_WAIT_MS = 1_500;
 
 // Evaluates every active account that currently holds open positions.
 // The accounts are checked in small parallel groups, so a long list of accounts cannot make one run slower than the 2 second cycle.
+// Each account is evaluated on its own (risk-scheduler.ts): a breach whose first forced-close attempt takes seconds no longer
+// delays the detection of the other accounts, and an account still being evaluated is not started again by the next run.
+// Why each queued account is evaluated; read synchronously when the dispatcher starts it
+const pendingTiming = new Map<string, Timing>();
+const riskDispatcher = createRiskDispatcher(
+  async (id) => {
+    monitorTiming.set(id, { ...(pendingTiming.get(id) ?? { trigger: 'POLL', cycleStartedAt: Date.now() }), dispatchedAt: Date.now() });
+    try {
+      await evaluateAccount(id);
+    } catch (err) {
+      logger.error({ err, accountId: id }, 'Risk evaluation failed');
+    } finally {
+      monitorTiming.delete(id);
+    }
+  },
+  { concurrency: MONITOR_CONCURRENCY, maxWaitMs: MONITOR_MAX_WAIT_MS },
+);
+
+function dispatchWith(timings: Map<string, Timing>) {
+  timings.forEach((t, id) => pendingTiming.set(id, t));
+  const run = riskDispatcher.dispatch([...timings.keys()]);
+  timings.forEach((_t, id) => pendingTiming.delete(id));
+  return run;
+}
+
 export async function runRiskMonitor() {
+  const cycleStartedAt = Date.now();
   const accounts = await prisma.tradingAccount.findMany({
     where: { status: 'ACTIVE', positions: { some: { size: { gt: 0 } } } },
     select: { id: true },
   });
-  for (let i = 0; i < accounts.length; i += MONITOR_CHUNK) {
-    await Promise.all(
-      accounts.slice(i, i + MONITOR_CHUNK).map(async ({ id }) => {
-        try {
-          await evaluateAccount(id);
-        } catch (err) {
-          logger.error({ err, accountId: id }, 'Risk evaluation failed');
-        }
-      }),
-    );
+  const started = await dispatchWith(new Map(accounts.map((a) => [a.id, { trigger: 'POLL' as const, cycleStartedAt }])));
+  const ms = Date.now() - cycleStartedAt;
+  // Visibility for the latency investigation: a run that could not start every account, or took longer than its interval
+  if (started.length < accounts.length || ms > 2_000) {
+    logger.warn({ accounts: accounts.length, started: started.length, stillRunning: riskDispatcher.inFlight.size, ms }, 'Risk monitor run was saturated or slow');
   }
+}
+
+// ------------------------------ tick-driven checks ------------------------------
+// A mark update re-checks the accounts holding that symbol within MARK_FLUSH_MS instead of waiting for the next 2 s monitor
+// run (which stays as the backstop). Same dispatcher, so an account is never evaluated twice at once.
+const MARK_FLUSH_MS = 250;
+const dirtyMarks = new Map<string, TickInfo>(); // first unprocessed tick per symbol
+let markTimer: NodeJS.Timeout | null = null;
+let markFlushing = false;
+
+const onMarkTick = (m: MarkInfo) => {
+  if (!dirtyMarks.has(m.symbol)) dirtyMarks.set(m.symbol, { symbol: m.symbol, receivedAt: m.receivedAt, sourceTime: m.sourceTime ?? null });
+};
+
+export async function flushMarkTicks() {
+  if (markFlushing || dirtyMarks.size === 0) return;
+  markFlushing = true;
+  const ticks = new Map(dirtyMarks);
+  dirtyMarks.clear();
+  try {
+    const cycleStartedAt = Date.now();
+    const rows = await prisma.position.findMany({
+      where: { size: { gt: 0 }, market: { symbol: { in: [...ticks.keys()] } }, account: { status: 'ACTIVE' } },
+      select: { accountId: true, market: { select: { symbol: true } } },
+    });
+    const timings = new Map<string, Timing>();
+    for (const r of rows) {
+      const tick = ticks.get(r.market.symbol)!;
+      const prev = timings.get(r.accountId)?.tick;
+      // Several symbols moved: measure from the earliest tick
+      if (!prev || tick.receivedAt < prev.receivedAt) timings.set(r.accountId, { trigger: 'MARK', cycleStartedAt, tick });
+    }
+    // Not awaited: a slow evaluation must not hold back the next ticks (the dispatcher caps concurrency)
+    if (timings.size) void dispatchWith(timings);
+  } catch (err) {
+    logger.error({ err }, 'Tick-driven risk check failed');
+  } finally {
+    markFlushing = false;
+  }
+}
+
+export function startMarkTrigger() {
+  if (markTimer) return;
+  priceFeed.on('mark', onMarkTick);
+  markTimer = setInterval(() => void flushMarkTicks(), MARK_FLUSH_MS);
+}
+
+export function stopMarkTrigger() {
+  if (markTimer) clearInterval(markTimer);
+  markTimer = null;
+  priceFeed.off('mark', onMarkTick);
+  dirtyMarks.clear();
 }
 
 // ----------------------------- forced close worker -----------------------------
@@ -794,7 +901,8 @@ export async function getRiskStatus(accountId: string) {
   const targetProgressPct = r.targetEnabled && r.profitTarget.gt(0) ? Decimal.min(100, Decimal.max(0, eligible.net.div(r.profitTarget).mul(100))) : new Decimal(0);
   // PROJECTED progress is informational only (closed net + floating PnL - estimated exit fees). It never decides a pass.
   const projectedProgressPct = r.targetEnabled && r.profitTarget.gt(0) ? Decimal.min(100, Decimal.max(0, eligibleProjected.div(r.profitTarget).mul(100))) : new Decimal(0);
-  const usage = riskUsage({ dailyLoss: r.dailyLoss, dailyAllowance: r.dailyAllowance, drawdown: r.drawdown, drawdownLimit: r.drawdownLimit });
+  // usage.bindingRule = the effective-floor rule, the same value as bindingRule (QA 01)
+  const usage = riskUsage({ dailyLoss: r.dailyLoss, dailyAllowance: r.dailyAllowance, drawdown: r.drawdown, drawdownLimit: r.drawdownLimit, effectiveRule: r.bindingRule });
 
   const [totals, wins, losses, tradingDays] = await Promise.all([
     prisma.fill.aggregate({ where: { accountId }, _sum: { realizedPnl: true, fee: true }, _count: { _all: true } }),

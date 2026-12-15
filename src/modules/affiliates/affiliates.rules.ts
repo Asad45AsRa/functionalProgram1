@@ -25,9 +25,9 @@ export const AFFILIATE_SETTING_DEFAULTS = {
   // A commission with a fraud flag (for example same IP as the affiliate) waits for an admin decision
   holdFlaggedCommissions: true,
   levels: [
-    { level: 'AXIS', minReferrals: 0, commissionPct: '15', recurringPct: '10' },
-    { level: 'ONYX', minReferrals: 51, commissionPct: '17', recurringPct: '10' },
-    { level: 'APEX', minReferrals: 251, commissionPct: '20', recurringPct: '10' },
+    { level: 'AXIS', minReferrals: 0, commissionPct: '15', recurringPct: '10', perks: ['3× 5K Giveaway', '1× 10K Challenge Account'] },
+    { level: 'ONYX', minReferrals: 51, commissionPct: '17', recurringPct: '10', perks: ['5× 5K Giveaway', '1× 25K Challenge Account'] },
+    { level: 'APEX', minReferrals: 251, commissionPct: '20', recurringPct: '10', perks: ['5× 10K Giveaway', '1× 100K Challenge Account'] },
   ],
 } as const;
 
@@ -45,7 +45,8 @@ const levelSchema = z.object({
   minReferrals: z.coerce.number().int().min(0).max(1_000_000),
   commissionPct: pct,
   recurringPct: pct,
-  
+  // Giveaway perks shown on the level's card. Missing in settings saved before perks existed: the defaults are used.
+  perks: z.array(z.string().trim().min(1).max(80)).max(10).optional(),
 });
 
 export const affiliateSettingsSchema = z
@@ -79,6 +80,7 @@ export interface LevelConfig {
   minReferrals: number;
   commissionPct: Decimal;
   recurringPct: Decimal;
+  perks: string[];
 }
 
 export interface AffiliateConfig {
@@ -93,7 +95,13 @@ export interface AffiliateConfig {
 
 function toConfig(v: AffiliateSettingsInput): AffiliateConfig {
   return {
-    levels: v.levels.map((l) => ({ level: l.level, minReferrals: l.minReferrals, commissionPct: toD(l.commissionPct), recurringPct: toD(l.recurringPct) })),
+    levels: v.levels.map((l, i) => ({
+      level: l.level,
+      minReferrals: l.minReferrals,
+      commissionPct: toD(l.commissionPct),
+      recurringPct: toD(l.recurringPct),
+      perks: l.perks ?? [...AFFILIATE_SETTING_DEFAULTS.levels[i].perks],
+    })),
     levelBasis: v.levelBasis,
     holdDays: v.holdDays,
     minPayoutUsd: toD(v.minPayoutUsd),

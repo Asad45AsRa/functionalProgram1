@@ -109,4 +109,10 @@ describe('admin settings', () => {
     expect(r.error).toBeTruthy();
     expect(r.config.holdDays).toBe(14);
   });
+  it('giveaway perks come from settings, older settings without perks get the defaults', () => {
+    const old = AFFILIATE_SETTING_DEFAULTS.levels.map(({ perks: _p, ...l }) => l);
+    expect(parseAffiliateConfig({ levels: old }).config.levels[2].perks).toEqual(['5× 10K Giveaway', '1× 100K Challenge Account']);
+    const custom = AFFILIATE_SETTING_DEFAULTS.levels.map((l) => ({ ...l, perks: [`${l.level} prize`] }));
+    expect(parseAffiliateConfig({ levels: custom }).config.levels.map((l) => l.perks)).toEqual([['AXIS prize'], ['ONYX prize'], ['APEX prize']]);
+  });
 });

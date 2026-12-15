@@ -786,24 +786,22 @@ export async function persistSnapshot(tx: Tx, symbol: string, quote: LiveQuote):
   const bids = top(quote.book.bids);
   const asks = top(quote.book.asks);
   const checksum = sha256([symbol, quote.book.seq, quote.book.receivedAt, quote.markAt, quote.mark.toFixed(), JSON.stringify(bids), JSON.stringify(asks)].join('|'));
-  const row = await tx.marketSnapshot.upsert({
-    where: { checksum },
-    create: {
-      symbol,
-      seq: quote.book.seq,
-      observedAt: quote.book.exchangeTime ? new Date(quote.book.exchangeTime) : null,
-      receivedAt: new Date(quote.book.receivedAt),
-      mark: quote.mark.toFixed(),
-      oracle: quote.oracle.toFixed(),
-      bestBid: bestBid(quote.book)?.toFixed() ?? null,
-      bestAsk: bestAsk(quote.book)?.toFixed() ?? null,
-      bids,
-      asks,
-      checksum,
-    },
-    update: {},
-    select: { id: true },
-  });
+  // INSERT .. ON CONFLICT DO NOTHING, then read it back. A Prisma upsert is NOT safe here: two decisions on the same book
+  // (e.g. several accounts force-closed in one market move) both miss the row, both insert, and the second insert fails with a
+  // unique violation that aborts its whole transaction - in a breach that rolled back the breach itself (QA risk handover 02).
+  // With ON CONFLICT the second one waits for the first and reuses its row.
+  const toNum = (v: Decimal | null | undefined) => (v == null ? null : v.toFixed());
+  await tx.$executeRaw`
+    INSERT INTO "MarketSnapshot" (id, symbol, seq, "observedAt", "receivedAt", mark, oracle, "bestBid", "bestAsk", bids, asks, checksum)
+    VALUES (
+      ${randomUUID()}::uuid, ${symbol}, ${quote.book.seq},
+      ${quote.book.exchangeTime ? new Date(quote.book.exchangeTime) : null}, ${new Date(quote.book.receivedAt)},
+      ${quote.mark.toFixed()}::numeric, ${quote.oracle.toFixed()}::numeric,
+      ${toNum(bestBid(quote.book))}::numeric, ${toNum(bestAsk(quote.book))}::numeric,
+      ${JSON.stringify(bids)}::jsonb, ${JSON.stringify(asks)}::jsonb, ${checksum}
+    )
+    ON CONFLICT (checksum) DO NOTHING`;
+  const row = await tx.marketSnapshot.findUniqueOrThrow({ where: { checksum }, select: { id: true } });
   return row.id;
 }
 

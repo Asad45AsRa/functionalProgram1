@@ -11,7 +11,7 @@ import { applyPendingFunding, captureFundingBoundary, hourStartOf, replayMissedF
 import { priceFeed } from '../modules/markets/price-feed';
 import { INSTANCE_ID, recordRecoveryCompleted, recoveryCompletedSince, setReadiness, setReadinessLostHandler, stopReadinessWatcher } from '../modules/risk/readiness';
 import { runAbuseScan } from '../modules/risk/abuse.service';
-import { runDailyReset, runForcedCloseWorker, runRiskMonitor } from '../modules/risk/risk.service';
+import { runDailyReset, runForcedCloseWorker, runRiskMonitor, startMarkTrigger, stopMarkTrigger } from '../modules/risk/risk.service';
 import { startOrderMatcher, stopOrderMatcher } from '../modules/trading/order-matcher';
 
 // Stable 31 bit key of a lock name (FNV-1a), used for the PostgreSQL advisory lock.
@@ -294,6 +294,9 @@ export function startJobs() {
     }
   }, 500);
 
+  // Risk checks on every mark tick (the 2 s monitor above is the backstop)
+  startMarkTrigger();
+
   // Resting limit / stop / TP / SL orders against the live order book
   startOrderMatcher();
 
@@ -340,6 +343,7 @@ export function stopJobs() {
   setReadinessLostHandler(null);
   stopReadinessWatcher();
   stopOrderMatcher();
+  stopMarkTrigger();
   if (monitorTimer) clearInterval(monitorTimer);
   if (forcedTimer) clearInterval(forcedTimer);
   tasks.forEach((t) => t.stop());

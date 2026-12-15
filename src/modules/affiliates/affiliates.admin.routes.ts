@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireAccess } from '../../middleware/auth';
 import { parse } from '../../utils/validate';
 import * as admin from './affiliates.admin';
-import * as payouts from './ffiliates.payouts';
+import * as payouts from './affiliates.payouts';
 import { AFFILIATE_LEVELS } from './affiliates.rules';
 
 const paging = z.object({

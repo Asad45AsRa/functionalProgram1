@@ -131,6 +131,7 @@ export async function listGiveaways(userId: string) {
         tier: l.level,
         level: levelNumber(l.level),
         range: levelRange(i, config.levels),
+        perks: l.perks,
         unlocked: levelNumber(l.level) <= levelNumber(terms.level),
         request: r ? { id: r.id, status: r.status, submittedAt: r.createdAt.toISOString() } : null,
       };

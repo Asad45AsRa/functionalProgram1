@@ -30,7 +30,7 @@ const bracketLeg = z
 const bracketSchema = z.object({ takeProfit: bracketLeg.optional(), stopLoss: bracketLeg.optional() });
 
 const orderSchema = z.object({
-  symbol: z.string().min(1).max(20),
+  symbol: z.string().min(1).max(32),
   side: z.enum(['BUY', 'SELL']),
   type: z.enum(['MARKET', 'LIMIT', 'STOP_MARKET', 'STOP_LIMIT', 'TAKE_PROFIT', 'STOP_LOSS']).default('MARKET'),
   size: positive.optional(),
@@ -60,7 +60,7 @@ const orderSchema = z.object({
 // Order ticket preview: send ONE of size (coins), notionalUsd (value) or marginUsd (margin x leverage)
 const previewSchema = z
   .object({
-    symbol: z.string().min(1).max(20),
+    symbol: z.string().min(1).max(32),
     side: z.enum(['BUY', 'SELL']),
     type: z.enum(['MARKET', 'LIMIT', 'STOP_MARKET', 'STOP_LIMIT']).default('MARKET'),
     size: positive.optional(),
@@ -93,7 +93,7 @@ const toBracket = (b: z.infer<typeof bracketSchema>) => ({
 const accountParams = z.object({ accountId: z.string().uuid() });
 const orderParams = z.object({ accountId: z.string().uuid(), orderId: z.string().uuid() });
 const closeSchema = z.object({ size: positive.optional(), positionSide: z.enum(['LONG', 'SHORT']).optional() });
-const cancelAllQuery = z.object({ symbol: z.string().min(1).max(20).optional(), side: z.enum(['BUY', 'SELL']).optional() });
+const cancelAllQuery = z.object({ symbol: z.string().min(1).max(32).optional(), side: z.enum(['BUY', 'SELL']).optional() });
 const listQuery = z.object({
   active: z.enum(['true', 'false']).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),

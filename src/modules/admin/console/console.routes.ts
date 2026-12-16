@@ -12,6 +12,7 @@ import { approvals, auditLogs, ledger, ledgerRuns, leaderboard, payments, payout
 import { alertHistory, alerts, announcements, backups, competitions, coupons, demoAccounts, emailLog, emails, errors, feed, health, incidents, jobs, kyc, notes, replyToTicket, ticketMessages, tickets, webhooks } from './console.ops';
 import { getSettingsView, saveSection, setKillSwitch } from './console.settings';
 import { accounts, activity, fees, fills, risk, traderSessions, traders } from './console.trading';
+import { challenges } from './console.challenges';
 
 // =====================================================================
 // The admin console API (everything the frontend src/components/admin calls), mounted inside adminRoutes (prefix /api/v1/admin).
@@ -25,7 +26,7 @@ export const RESOURCES: Record<string, ResourceDef> = {
   traders, 'trader-sessions': traderSessions, accounts, activity, fills, fees, risk,
   payments, payouts, approvals, plans, 'public-payouts': publicPayouts, ledger, 'ledger-runs': ledgerRuns, leaderboard, 'audit-logs': auditLogs,
   tickets, 'ticket-messages': ticketMessages, announcements, emails, 'email-log': emailLog, coupons, competitions, notes, kyc, issuance,
-  'demo-accounts': demoAccounts, alerts, 'alert-history': alertHistory, errors, webhooks, jobs, incidents, backups, health, feed,
+  challenges, 'demo-accounts': demoAccounts, alerts, 'alert-history': alertHistory, errors, webhooks, jobs, incidents, backups, health, feed,
 };
 
 const rowOf = async (def: ResourceDef, id: string, actor: Actor): Promise<Row> => {

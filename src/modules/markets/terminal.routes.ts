@@ -18,8 +18,8 @@ import {
   MAX_TRADES_LIMIT,
 } from './terminal.service';
 
-const symbolParams = z.object({ symbol: z.string().min(1).max(20) });
-const bootstrapQuery = z.object({ symbol: z.string().min(1).max(20).optional() });
+const symbolParams = z.object({ symbol: z.string().min(1).max(32) });
+const bootstrapQuery = z.object({ symbol: z.string().min(1).max(32).optional() });
 const bookQuery = z.object({
   depth: z.coerce.number().int().min(1).max(MAX_BOOK_DEPTH).default(DEFAULT_BOOK_DEPTH),
   // Price step used to merge levels, for example "10". Empty = raw levels.

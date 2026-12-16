@@ -4,7 +4,7 @@ import { prisma } from '../../config/prisma';
 import { logger } from '../../config/logger';
 import { ApiError } from '../../utils/api-error';
 import { fetchPerpMeta, type HlAsset } from './hyperliquid.client';
-import { CATALOG_TIER_VERSION, LEGACY_TIER_VERSION, MARKET_CATALOG, UNREVIEWED_DEFAULT } from './market.catalog';
+import { CATALOG_TIER_VERSION, LEGACY_TIER_VERSION, MARKET_CATALOG, UNREVIEWED_DEFAULT, marketTypeFor, symbolOfAsset } from './market.catalog';
 import { resolveMarketLogo } from './market.logo';
 import { displayPriceOf, priceFeed, type TrackedMarket } from './price-feed';
 
@@ -27,10 +27,11 @@ export function buildNewMarketData(asset: HlAsset): Prisma.MarketCreateInput {
   const reviewed = MARKET_CATALOG[asset.name.toUpperCase()];
   const entry = reviewed ?? UNREVIEWED_DEFAULT;
   return {
-    symbol: asset.name,
+    symbol: symbolOfAsset(asset.name),
     baseAsset: asset.name,
     hlKey: asset.name,
-    marketType: entry.marketType,
+    // Crypto, stocks, commodities, indices or FX (see marketTypeFor)
+    marketType: marketTypeFor(asset),
     szDecimals: asset.szDecimals,
     pricePrecision,
     priceTick: priceTick.toFixed(),
@@ -59,12 +60,13 @@ export async function syncMarkets() {
 
   for (const asset of assets) {
     const symbol = asset.name.toUpperCase();
-    listed.add(asset.name);
+    const storedSymbol = symbolOfAsset(asset.name);
+    listed.add(storedSymbol);
 
     // Delisted: no new exposure, existing positions may still be closed. A delisted symbol we never stored is skipped.
     if (asset.isDelisted) {
       const result = await prisma.market.updateMany({
-        where: { symbol: asset.name, isCloseOnly: false },
+        where: { symbol: storedSymbol, isCloseOnly: false },
         data: { isCloseOnly: true, delistedAt: new Date(), riskTierVersion: `delisted-${Date.now()}` },
       });
       if (result.count > 0) logger.warn({ symbol }, 'Market is delisted on Hyperliquid, switched to close-only');
@@ -76,7 +78,7 @@ export async function syncMarkets() {
     const entry = reviewed ?? UNREVIEWED_DEFAULT;
     const leverageCap = Math.min(asset.maxLeverage, entry.maxLeverage);
 
-    const existing = await prisma.market.findUnique({ where: { symbol: asset.name } });
+    const existing = await prisma.market.findUnique({ where: { symbol: storedSymbol } });
 
     if (!existing) {
       await prisma.market.create({ data: buildNewMarketData(asset) });
@@ -98,7 +100,7 @@ export async function syncMarkets() {
           ...(existing.delistedAt ? { delistedAt: null, isCloseOnly: false } : {}),
           ...(adoptCatalog
             ? {
-                marketType: entry.marketType,
+                marketType: marketTypeFor(asset),
                 maxLeverage: leverageCap,
                 maxNotionalUsd: entry.maxNotionalUsd,
                 requireMarkConfirm: entry.requireMarkConfirm ?? false,
@@ -116,11 +118,23 @@ export async function syncMarkets() {
   // A stored contract that Hyperliquid no longer lists at all becomes close-only too.
   // Safety guard: a tiny answer is treated as a broken response, so one bad reply can never switch every market to close-only.
   if (assets.length >= 20) {
+    // Main-dex contracts (no "dex:" prefix)
     const gone = await prisma.market.updateMany({
-      where: { isCloseOnly: false, symbol: { notIn: [...listed] } },
+      where: { isCloseOnly: false, symbol: { notIn: [...listed] }, NOT: { hlKey: { contains: ':' } } },
       data: { isCloseOnly: true, delistedAt: new Date(), riskTierVersion: `delisted-${Date.now()}` },
     });
     if (gone.count > 0) logger.warn({ count: gone.count }, 'Stored markets are no longer listed on Hyperliquid, switched to close-only');
+
+    // Builder-dex contracts: only judged for dexes that answered in THIS sync, so one dex that is temporarily
+    // unreachable can never switch its markets to close-only.
+    const answeredDexes = [...new Set(assets.map((a) => a.dex).filter((d): d is string => !!d))];
+    if (answeredDexes.length > 0) {
+      const goneDex = await prisma.market.updateMany({
+        where: { isCloseOnly: false, symbol: { notIn: [...listed] }, OR: answeredDexes.map((d) => ({ hlKey: { startsWith: `${d}:` } })) },
+        data: { isCloseOnly: true, delistedAt: new Date(), riskTierVersion: `delisted-${Date.now()}` },
+      });
+      if (goneDex.count > 0) logger.warn({ count: goneDex.count }, 'Stored builder-dex markets are no longer listed, switched to close-only');
+    }
   }
 
   logger.info({ synced }, 'Markets synced from Hyperliquid');

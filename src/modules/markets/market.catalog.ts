@@ -45,3 +45,46 @@ export const UNREVIEWED_DEFAULT: CatalogEntry = { marketType: 'CRYPTO', maxLever
 // Marks rows that already received the catalog limits (or were edited by an admin).
 export const CATALOG_TIER_VERSION = 'catalog-1';
 export const LEGACY_TIER_VERSION = 'v1';
+
+// =====================================================================
+// Category of a Hyperliquid contract.
+// The main dex only lists crypto. Builder (HIP-3) dexes list stocks, commodities, indices and FX.
+//  1. A reviewed catalog row always wins.
+//  2. Otherwise the category label published by the dex deployer is used.
+//  3. Otherwise a small ticker list is used as a best guess. The admin can change the category of any market in the console.
+// =====================================================================
+
+const STOCK_TICKERS = new Set(['TSLA', 'NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'GOOG', 'META', 'COIN', 'HOOD', 'MSTR', 'PLTR', 'AMD', 'INTC', 'NFLX', 'ORCL', 'CRCL', 'BABA', 'TSM', 'SNDK', 'MU', 'URNM']);
+const COMMODITY_TICKERS = new Set(['GOLD', 'SILVER', 'XAU', 'XAG', 'OIL', 'WTI', 'BRENTOIL', 'CL', 'COPPER', 'NATGAS', 'PLATINUM', 'PALLADIUM', 'URANIUM']);
+const INDEX_TICKERS = new Set(['SPX', 'US500', 'NDX', 'USTECH', 'XYZ100', 'DJI', 'JP225', 'KR200', 'SMALL2000', 'USA500', 'MAG7']);
+const FX_TICKERS = new Set(['EUR', 'JPY', 'GBP', 'DXY', 'USDJPY', 'EURUSD', 'GBPUSD', 'USDKRW', 'AUD', 'CHF', 'USDCNH']);
+
+export function marketTypeFor(asset: { name: string; category?: string }): MarketType {
+  const reviewed = MARKET_CATALOG[asset.name.toUpperCase()];
+  if (reviewed) return reviewed.marketType;
+
+  const label = (asset.category ?? '').toLowerCase();
+  if (label) {
+    if (/stock|equit|share/.test(label)) return 'EQUITY';
+    if (/commod|metal|energy|oil|gold/.test(label)) return 'COMMODITY';
+    if (/index|indices|etf/.test(label)) return 'INDEX';
+    if (/fx|forex|currenc/.test(label)) return 'FX';
+    if (/crypto/.test(label)) return 'CRYPTO';
+  }
+
+  // Not a builder-dex coin: the main dex is crypto only
+  if (!asset.name.includes(':')) return 'CRYPTO';
+  const ticker = asset.name.split(':')[1].toUpperCase();
+  if (STOCK_TICKERS.has(ticker)) return 'EQUITY';
+  if (COMMODITY_TICKERS.has(ticker)) return 'COMMODITY';
+  if (INDEX_TICKERS.has(ticker)) return 'INDEX';
+  if (FX_TICKERS.has(ticker)) return 'FX';
+  return 'CRYPTO';
+}
+
+// Symbol stored in our database for a Hyperliquid contract.
+// Builder-dex names ("xyz:TSLA") are stored in upper case ("XYZ:TSLA") because every lookup upper-cases the symbol;
+// the exact Hyperliquid key stays in Market.hlKey. Main-dex symbols are stored exactly as before.
+export function symbolOfAsset(name: string): string {
+  return name.includes(':') ? name.toUpperCase() : name;
+}

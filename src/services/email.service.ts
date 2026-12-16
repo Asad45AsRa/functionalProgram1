@@ -45,6 +45,11 @@ export const emailTemplates = {
 <p style="color:#A0A0A0;font-size:13px;line-height:20px;margin:16px 0 0">This code expires in 10 minutes.<br>If you did not ask for it, you can ignore this email.</p>
 </div></div>`,
   }),
+  // Payment confirmed, the account is issued by our team
+  paymentReceived: (planName: string) => ({
+    subject: 'Payment received',
+    html: `<p>We received your payment for the <b>${planName}</b> challenge. Your account will be issued to you shortly.</p>`,
+  }),
   challengeActivated: (planName: string) => ({
     subject: 'Your challenge account is active',
     html: `<p>Your <b>${planName}</b> challenge account is now active. Good luck trading!</p>`,

@@ -159,7 +159,8 @@ export async function syncPurchaseWithPlisio(purchaseId: string) {
   logger.info({ purchaseId, status }, 'Plisio status checked');
 
   if (status === 'completed') {
-    await activatePurchase(purchaseId);
+    // The money is in. The trading account is NOT created here: an administrator issues it from Admin > Challenges.
+    await receivePayment(purchaseId);
   } else if (status === 'expired') {
     await prisma.purchase.update({ where: { id: purchaseId }, data: { status: 'EXPIRED' } });
   } else if (status === 'mismatch') {
@@ -240,6 +241,35 @@ function provisionOf(purchase: P.PurchaseGetPayload<{ include: { plan: true } }>
   };
 }
 
+// Creates the trading account of a purchase and books its starting balance. Used by every activation path.
+// purchaseId is UNIQUE on TradingAccount: a second account for one purchase is impossible.
+async function createAccountFromPurchase(tx: Tx, purchase: P.PurchaseGetPayload<{ include: { plan: true } }>, prov: Provision) {
+  const account = await tx.tradingAccount.create({
+    data: {
+      userId: purchase.userId,
+      planId: purchase.planId,
+      purchaseId: purchase.id,
+      stage: prov.stage,
+      // Immutable rule snapshot (Risk V5.1 RE-03): later plan / product edits never change this account
+      ruleSnapshot: buildRuleSnapshot(prov.rulesPlan, prov.size, prov.stage, prov.splitPct),
+      startingBalance: prov.size,
+      highWaterMark: prov.size,
+      dayStartBalance: prov.size,
+      dayStartEquity: prov.size,
+    },
+  });
+  await postLedgerEntry(tx, {
+    accountId: account.id,
+    type: 'DEPOSIT',
+    amount: toD(prov.size),
+    refType: 'purchase',
+    refId: purchase.id,
+    idempotencyKey: `purchase:${purchase.id}:deposit`,
+    description: prov.stage === 'FUNDED' ? 'Instant funded account activation' : 'Challenge account activation',
+  });
+  return account;
+}
+
 type Activation = { kind: 'created'; userId: string; planName: string } | { kind: 'blocked'; reason: string; current?: string } | null;
 
 // Marks the purchase paid and creates the trading account, exactly once.
@@ -276,30 +306,7 @@ export async function activatePurchase(purchaseId: string): Promise<Activation> 
     }
 
     await tx.purchase.update({ where: { id: purchaseId }, data: { status: 'PAID', paidAt: new Date() } });
-    // purchaseId is UNIQUE on TradingAccount: a second account is impossible
-    const account = await tx.tradingAccount.create({
-      data: {
-        userId: purchase.userId,
-        planId: purchase.planId,
-        purchaseId: purchase.id,
-        stage: prov.stage,
-        // Immutable rule snapshot (Risk V5.1 RE-03): later plan / product edits never change this account
-        ruleSnapshot: buildRuleSnapshot(prov.rulesPlan, prov.size, prov.stage, prov.splitPct),
-        startingBalance: prov.size,
-        highWaterMark: prov.size,
-        dayStartBalance: prov.size,
-        dayStartEquity: prov.size,
-      },
-    });
-    await postLedgerEntry(tx, {
-      accountId: account.id,
-      type: 'DEPOSIT',
-      amount: toD(prov.size),
-      refType: 'purchase',
-      refId: purchase.id,
-      idempotencyKey: `purchase:${purchase.id}:deposit`,
-      description: prov.stage === 'FUNDED' ? 'Instant funded account activation' : 'Challenge account activation',
-    });
+    const account = await createAccountFromPurchase(tx, purchase, prov);
     await createCommissionForPurchase(tx, purchase.id);
     await audit({ action: 'payment.activated', entity: 'Purchase', entityId: purchase.id, metadata: { accountId: account.id } }, tx);
 
@@ -311,6 +318,55 @@ export async function activatePurchase(purchaseId: string): Promise<Activation> 
     await sendEmail({ to: user.email, ...emailTemplates.challengeActivated(outcome.planName) });
   }
   return outcome;
+}
+
+// Plisio confirmed the money: the purchase becomes PAID ("payment received") and waits for an administrator.
+// No trading account is created here. Safe to call many times: only a purchase that is not decided yet is changed.
+export async function receivePayment(purchaseId: string) {
+  const outcome = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Purchase" WHERE id = ${purchaseId}::uuid FOR UPDATE`;
+    const purchase = await tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include: { plan: true } });
+    if (purchase.status === 'PAID' || purchase.status === 'NEEDS_REVIEW') return null; // already decided
+
+    await tx.purchase.update({ where: { id: purchaseId }, data: { status: 'PAID', paidAt: new Date() } });
+    await createCommissionForPurchase(tx, purchaseId);
+    await audit({ action: 'payment.received', entity: 'Purchase', entityId: purchaseId, metadata: { awaitingIssuance: true } }, tx);
+    return { userId: purchase.userId, planName: purchase.plan.name };
+  });
+
+  if (outcome) {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: outcome.userId } });
+    await sendEmail({ to: user.email, ...emailTemplates.paymentReceived(outcome.planName) });
+  }
+  return outcome;
+}
+
+// Admin action: creates the trading account of a purchase whose payment was received (see receivePayment).
+// Same account, rule snapshot and ledger deposit as an automatic activation. A purchase can only ever create ONE account.
+export async function issuePaidPurchase(purchaseId: string, actorId: string, reason: string) {
+  const issued = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Purchase" WHERE id = ${purchaseId}::uuid FOR UPDATE`;
+    const purchase = await tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include: { plan: true } });
+    if (purchase.status !== 'PAID') throw ApiError.conflict('Only a purchase with a received payment can be issued.');
+    if (await tx.tradingAccount.findUnique({ where: { purchaseId }, select: { id: true } })) throw ApiError.conflict('An account was already issued for this purchase.');
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${purchase.userId}::uuid FOR UPDATE`;
+
+    const payoutConfig = await getSetting('payout');
+    const prov = provisionOf(purchase, payoutConfig.profitSplitPct);
+    assertAccountSize(toD(prov.size).toNumber());
+    if (prov.stage === 'FUNDED') {
+      const current = await fundedCapitalOf(tx, purchase.userId);
+      if (current.plus(toD(prov.size)).gt(INSTANT_FUNDED_CAP)) throw fundedCapError(current.toString(), toD(prov.size).toNumber());
+    }
+
+    const account = await createAccountFromPurchase(tx, purchase, prov);
+    await audit({ actorId, action: 'payment.account_issued', entity: 'Purchase', entityId: purchaseId, metadata: { accountId: account.id, reason } }, tx);
+    return { accountId: account.id, userId: purchase.userId, planName: purchase.plan.name };
+  });
+
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: issued.userId } });
+  await sendEmail({ to: user.email, ...emailTemplates.challengeActivated(issued.planName) });
+  return issued.accountId;
 }
 
 export async function listMyPurchases(userId: string) {

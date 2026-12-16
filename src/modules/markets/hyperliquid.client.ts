@@ -14,6 +14,10 @@ export interface HlAsset {
   maxLeverage: number;
   onlyIsolated?: boolean;
   isDelisted?: boolean;
+  // Name of the HIP-3 builder dex this contract lives on (for example "xyz"). Undefined for the main Hyperliquid dex.
+  dex?: string;
+  // Category label set by the dex deployer (for example "stocks", "commodities", "fx"). Undefined when none was published.
+  category?: string;
 }
 
 // Per-asset live context. The order matches the "universe" array of the meta response.
@@ -155,31 +159,122 @@ async function info<T>(body: Record<string, unknown>): Promise<T> {
   throw lastError;
 }
 
-// Market metadata: the list of perpetual contracts and their rules.
+// ---------------------------------------------------------------------
+// HIP-3 builder dexes.
+// The main Hyperliquid dex only lists crypto. Stocks, commodities, indices and FX are listed by
+// builder-deployed dexes ("xyz", "flx", ...). Their coins are named "<dex>:<TICKER>" (for example "xyz:TSLA"),
+// and the same "<dex>:<TICKER>" key is used for the order book, mark price and candles.
+// fetchPerpMeta / fetchMetaAndAssetCtxs below return the main dex AND every builder dex in ONE list,
+// so the admin market list, the sync, the price feed and the terminal all see every market.
+// ---------------------------------------------------------------------
+
+interface CacheEntry<T> {
+  at: number;
+  value: T;
+}
+
+const DEX_LIST_TTL_MS = 5 * 60_000;
+const CATEGORY_TTL_MS = 10 * 60_000;
+let dexListCache: CacheEntry<string[]> | null = null;
+let categoryCache: CacheEntry<Map<string, string>> | null = null;
+
+// Names of all builder dexes. A failure keeps the last known list (or an empty list), so the main dex still works.
+async function listPerpDexNames(): Promise<string[]> {
+  if (dexListCache && Date.now() - dexListCache.at < DEX_LIST_TTL_MS) return dexListCache.value;
+  try {
+    // The first entry is null (the main dex); the others are objects with a "name"
+    const json = await info<Array<{ name?: string } | null>>({ type: 'perpDexs' });
+    const names = (Array.isArray(json) ? json : []).map((d) => d?.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
+    dexListCache = { at: Date.now(), value: names };
+    return names;
+  } catch (err) {
+    logger.warn({ err }, 'Could not load the Hyperliquid builder dex list');
+    return dexListCache?.value ?? [];
+  }
+}
+
+// "<dex>:<TICKER>" -> category label published by the deployer. Best effort: an empty map is fine.
+async function loadPerpCategories(): Promise<Map<string, string>> {
+  if (categoryCache && Date.now() - categoryCache.at < CATEGORY_TTL_MS) return categoryCache.value;
+  try {
+    const json = await info<Array<[string, string]>>({ type: 'perpCategories' });
+    const map = new Map<string, string>();
+    for (const row of Array.isArray(json) ? json : []) {
+      if (Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'string') map.set(row[0], row[1]);
+    }
+    categoryCache = { at: Date.now(), value: map };
+    return map;
+  } catch (err) {
+    logger.warn({ err }, 'Could not load Hyperliquid perp categories');
+    return categoryCache?.value ?? new Map();
+  }
+}
+
+// Market metadata: the list of perpetual contracts and their rules (main dex + every builder dex).
 export async function fetchPerpMeta(): Promise<HlAsset[]> {
   const json = await info<{ universe?: HlAsset[] }>({ type: 'meta' });
   if (!Array.isArray(json?.universe)) throw new HyperliquidError('Hyperliquid meta response has no universe');
-  return json.universe;
+  const all: HlAsset[] = [...json.universe];
+
+  // Builder dexes are optional: one dex that fails must never break the main list
+  const [dexes, categories] = await Promise.all([listPerpDexNames(), loadPerpCategories()]);
+  const results = await Promise.allSettled(dexes.map((dex) => info<{ universe?: HlAsset[] }>({ type: 'meta', dex })));
+  results.forEach((r, i) => {
+    if (r.status !== 'fulfilled' || !Array.isArray(r.value?.universe)) {
+      logger.warn({ dex: dexes[i] }, 'Hyperliquid builder dex meta not available');
+      return;
+    }
+    for (const asset of r.value.universe) all.push({ ...asset, dex: dexes[i], category: categories.get(asset.name) });
+  });
+  return all;
 }
 
-// Metadata plus the live context (mark, oracle, funding) of every contract in one request.
+// Metadata plus the live context (mark, oracle, funding) of every contract in one list.
 // Returns the contract list and a map of contexts keyed by coin name.
 // requestedAt = local time at which the request was SENT. The data is never older than that moment minus network time, so callers
 // that age the data from requestedAt (not from the response time) can never treat slow REST data as fresher than it is.
-export async function fetchMetaAndAssetCtxs(): Promise<{ assets: HlAsset[]; ctxs: Map<string, HlAssetCtx>; requestedAt: number; respondedAt: number }> {
-  const requestedAt = Date.now();
-  const json = await info<[{ universe?: HlAsset[] }, HlAssetCtx[]]>({ type: 'metaAndAssetCtxs' });
-  const respondedAt = Date.now();
+async function fetchOneDexCtxs(dex?: string): Promise<{ universe: HlAsset[]; ctxList: HlAssetCtx[] }> {
+  const json = await info<[{ universe?: HlAsset[] }, HlAssetCtx[]]>({ type: 'metaAndAssetCtxs', ...(dex ? { dex } : {}) });
   const universe = json?.[0]?.universe;
   const ctxList = json?.[1];
   if (!Array.isArray(universe) || !Array.isArray(ctxList)) {
-    throw new HyperliquidError('Hyperliquid metaAndAssetCtxs response is malformed');
+    throw new HyperliquidError(`Hyperliquid metaAndAssetCtxs response is malformed${dex ? ` (dex ${dex})` : ''}`);
   }
-  const ctxs = new Map<string, HlAssetCtx>();
-  universe.forEach((asset, i) => {
-    if (ctxList[i]) ctxs.set(asset.name, ctxList[i]);
+  return { universe, ctxList };
+}
+
+// Several callers can ask at the same moment (price feed, funding, admin list): they share one round of requests.
+let inflightCtxs: Promise<{ assets: HlAsset[]; ctxs: Map<string, HlAssetCtx>; requestedAt: number; respondedAt: number }> | null = null;
+
+export function fetchMetaAndAssetCtxs(): Promise<{ assets: HlAsset[]; ctxs: Map<string, HlAssetCtx>; requestedAt: number; respondedAt: number }> {
+  if (inflightCtxs) return inflightCtxs;
+  inflightCtxs = (async () => {
+    const requestedAt = Date.now();
+    const main = await fetchOneDexCtxs();
+    const assets: HlAsset[] = [...main.universe];
+    const ctxs = new Map<string, HlAssetCtx>();
+    main.universe.forEach((asset, i) => {
+      if (main.ctxList[i]) ctxs.set(asset.name, main.ctxList[i]);
+    });
+
+    // Builder dexes: optional, a failing dex is skipped
+    const [dexes, categories] = await Promise.all([listPerpDexNames(), loadPerpCategories()]);
+    const results = await Promise.allSettled(dexes.map((dex) => fetchOneDexCtxs(dex)));
+    results.forEach((r, i) => {
+      if (r.status !== 'fulfilled') {
+        logger.warn({ dex: dexes[i] }, 'Hyperliquid builder dex contexts not available');
+        return;
+      }
+      r.value.universe.forEach((asset, j) => {
+        assets.push({ ...asset, dex: dexes[i], category: categories.get(asset.name) });
+        if (r.value.ctxList[j]) ctxs.set(asset.name, r.value.ctxList[j]);
+      });
+    });
+    return { assets, ctxs, requestedAt, respondedAt: Date.now() };
+  })().finally(() => {
+    inflightCtxs = null;
   });
-  return { assets: universe, ctxs, requestedAt, respondedAt };
+  return inflightCtxs;
 }
 
 // Snapshot of mid prices for every symbol.

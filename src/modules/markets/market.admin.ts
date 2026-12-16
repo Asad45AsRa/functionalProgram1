@@ -5,7 +5,7 @@ import { ApiError } from '../../utils/api-error';
 import { audit } from '../audit/audit.service';
 import { fetchMetaAndAssetCtxs, fetchPerpMeta, type HlAsset, type HlAssetCtx } from './hyperliquid.client';
 import { isSafeLogoUrl, resolveMarketLogo } from './market.logo';
-import { MARKET_CATALOG, UNREVIEWED_DEFAULT } from './market.catalog';
+import { MARKET_CATALOG, UNREVIEWED_DEFAULT, marketTypeFor, symbolOfAsset } from './market.catalog';
 import { buildNewMarketData, exchangeFactsOf, syncMarkets } from './market.service';
 import { displayPriceOf, priceFeed } from './price-feed';
 
@@ -224,11 +224,11 @@ export async function previewMarketSync() {
   let unchanged = 0;
 
   for (const asset of assets) {
-    const row = bySymbol.get(asset.name);
+    const row = bySymbol.get(symbolOfAsset(asset.name));
     if (!row) {
       if (asset.isDelisted) continue;
       const entry = MARKET_CATALOG[asset.name.toUpperCase()] ?? UNREVIEWED_DEFAULT;
-      added.push({ symbol: asset.name, category: MARKET_TYPE_LABEL[entry.marketType], maxLeverage: Math.min(asset.maxLeverage, entry.maxLeverage) });
+      added.push({ symbol: symbolOfAsset(asset.name), category: MARKET_TYPE_LABEL[marketTypeFor(asset)], maxLeverage: Math.min(asset.maxLeverage, entry.maxLeverage) });
       continue;
     }
     const before = changed.length;
@@ -257,7 +257,7 @@ export async function addMarketFromHyperliquid(symbolInput: string, actorId: str
   const asset = assets.find((a) => a.name.toUpperCase() === symbol.toUpperCase());
   if (!asset) throw ApiError.notFound(`Hyperliquid does not list a perpetual called "${symbol}"`);
   if (asset.isDelisted) throw ApiError.conflict('This contract is delisted on Hyperliquid');
-  if (await prisma.market.findUnique({ where: { symbol: asset.name } })) throw ApiError.conflict('This market already exists');
+  if (await prisma.market.findUnique({ where: { symbol: symbolOfAsset(asset.name) } })) throw ApiError.conflict('This market already exists');
 
   const market = await prisma.market.create({ data: buildNewMarketData(asset) });
   await audit({ actorId, action: 'market.added', entity: 'Market', entityId: market.id, metadata: { symbol: market.symbol } });

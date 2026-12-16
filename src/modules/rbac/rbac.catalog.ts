@@ -32,6 +32,7 @@ export const ADMIN_SECTION_LIST = [
   { key: 'risk', label: 'Risk management', group: 'Traders & trading' },
   { key: 'markets', label: 'Market management', group: 'Traders & trading' },
   { key: 'issuance', label: 'Account issuance', group: 'Traders & trading' },
+  { key: 'challenges', label: 'Challenges', group: 'Traders & trading' },
   { key: 'kyc', label: 'KYC review', group: 'Traders & trading' },
   { key: 'ledger', label: 'Ledger & reconciliation', group: 'Traders & trading' },
   { key: 'trader-view', label: 'Trader view', group: 'Traders & trading' },

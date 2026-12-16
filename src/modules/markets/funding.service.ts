@@ -783,7 +783,7 @@ export async function applyPendingFunding(now = Date.now()): Promise<number> {
         booked.add(row.accountId);
       }
     }
-    // No progress in a whole page = something blocks these rows, do not spin on them
+    // No progress in a whole page e = something blocks these rows, do not spin on them
     if (bookedInPage === 0 || toBook.length < PENDING_PAGE_SIZE) break;
   }
   for (const accountId of booked) tradingEvents.accountChanged(accountId, 'fill');

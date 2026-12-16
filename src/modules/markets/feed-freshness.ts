@@ -6,7 +6,7 @@ import { env, feedClockOffsetMs, feedClockUncertaintyMs, staleBookMs, staleMarkM
 // Five times are kept apart: source (event) time, server receive time, trusted clock offset / uncertainty, decision time and commit time.
 // The absolute age of a message is measured from its SOURCE time to the decision time, so a feed that is CONSISTENTLY late is detected,
 // not only a feed that gets slower than its own fastest recent delivery. The relative delivery lag stays a diagnostic and can only make
-// the age larger, never smaller. A missing timestamp is never assumed fresh and a source time is never invented from the receive time.
+// the age larger, never smaller. A missing timestamp is never f assumed fresh and a source time is never invented from the receive time.
 // =====================================================================
 
 export type FreshnessStream = 'BBO' | 'L2' | 'MARK' | 'ORACLE';

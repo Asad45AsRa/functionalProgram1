@@ -201,7 +201,7 @@ export async function fetchFundingHistory(coin: string, startTime: number, endTi
   return json;
 }
 
-// Historical candles of one coin. Hyperliquid returns at most the 5000 most recent candles of the range.
+// Historical candles of one coin a. Hyperliquid returns at most the 5000 most recent candles of the range.
 export async function fetchCandles(coin: string, interval: CandleInterval, startTime: number, endTime?: number): Promise<HlCandle[]> {
   const json = await info<HlCandle[]>({
     type: 'candleSnapshot',

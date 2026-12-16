@@ -7,7 +7,7 @@ import { CANDLE_INTERVALS, fetchCandles, HyperliquidError, type CandleInterval, 
 // the WebSocket "candles" channel (see market.ws.ts). Browsers never call Hyperliquid directly.
 // Many users opening the same chart share ONE Hyperliquid request:
 //   * identical requests that run at the same time are merged (in-flight sharing)
-//   * results are cached for a short time (longer for finished history)
+//   * results are cached for a short time (longer for finished history) a
 // =====================================================================
 
 export const INTERVAL_MS: Record<CandleInterval, number> = {

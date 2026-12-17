@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { withEffectiveSize } from './effective-size';
 import type { WebSocket } from 'ws';
 import { logger } from '../../config/logger';
 import { prisma } from '../../config/prisma';
@@ -86,7 +87,7 @@ export async function accountWebSocket(app: FastifyInstance) {
     const accountId = s.accountId;
     try {
       const cursor = s.lastSeq;
-      const [inputs, orders, fills, versionRow, missed] = await Promise.all([
+      const [inputs, rawOrders, fills, versionRow, missed] = await Promise.all([
         prisma.$transaction((tx) => loadAccountInputs(tx, accountId)),
         prisma.order.findMany({
           where: { accountId, status: { in: ['NEW', 'PARTIALLY_FILLED'] } },
@@ -98,6 +99,7 @@ export async function accountWebSocket(app: FastifyInstance) {
         prisma.tradingAccount.findUnique({ where: { id: accountId }, select: { eventSeq: true } }),
         cursor == null ? Promise.resolve([]) : prisma.$transaction((tx) => listAccountEventsSince(tx, accountId, cursor, 500)),
       ]);
+      const orders = await withEffectiveSize(accountId, rawOrders);
       // The user may have switched account while the queries ran
       if (s.accountId !== accountId) return;
       s.inputs = inputs;
@@ -130,6 +132,7 @@ export async function accountWebSocket(app: FastifyInstance) {
           status: o.status,
           size: o.size.toString(),
           filledSize: o.filledSize.toString(),
+          effectiveSize: o.effectiveSize,
           limitPrice: o.limitPrice?.toString() ?? null,
           triggerPrice: o.triggerPrice?.toString() ?? null,
           leverage: o.leverage,

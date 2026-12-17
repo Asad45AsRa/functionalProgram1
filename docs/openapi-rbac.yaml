@@ -900,6 +900,13 @@ components:
         size: { $ref: '#/components/schemas/Decimal' }
         limitPrice: { $ref: '#/components/schemas/Decimal' }
         triggerPrice: { $ref: '#/components/schemas/Decimal' }
+        exitExecution:
+          type: string
+          enum: [MARKET, LIMIT]
+          description: >-
+            TAKE_PROFIT / STOP_LOSS only. Switches the child execution family. LIMIT needs a limit price (sent here or already on the order);
+            MARKET drops the old limit price. Reduce-only, position side, closePosition / fixed size and the OCO link are kept.
+            If the replacement is invalid nothing changes and the old protection stays active.
     Order:
       type: object
       properties:
@@ -2613,10 +2620,13 @@ paths:
   /api/v1/trading/accounts/{accountId}/fills:
     get:
       tags: [Trading]
-      summary: Fill history (latest 50)
+      summary: Fill history (latest 50, or every execution of one market for the chart B / S markers)
       security: [{ customerCookie: [] }]
       x-rbac: portal:TRADER + ownership
-      parameters: [{ $ref: '#/components/parameters/AccountIdParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/AccountIdParam' }
+        - { name: symbol, in: query, required: false, schema: { type: string }, description: Only this market's fills }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 2000, default: 50 } }
       responses:
         '200': { description: Fills, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Fill' } } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }

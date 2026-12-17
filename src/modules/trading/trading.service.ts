@@ -1,4 +1,5 @@
 import type { OrderSide, PositionMode, PositionSide } from '@prisma/client';
+import { withEffectiveSize } from './effective-size';
 import { logger } from '../../config/logger';
 import { prisma, type Tx } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
@@ -96,7 +97,7 @@ export async function modifyOrder(
   userId: string,
   accountId: string,
   orderId: string,
-  changes: { size?: Decimal; limitPrice?: Decimal; triggerPrice?: Decimal },
+  changes: { size?: Decimal; limitPrice?: Decimal; triggerPrice?: Decimal; exitExecution?: 'MARKET' | 'LIMIT' },
 ) {
   await assertOwner(userId, accountId);
   const old = await prisma.order.findFirst({ where: { id: orderId, accountId }, include: { market: { select: { symbol: true } } } });
@@ -104,6 +105,15 @@ export async function modifyOrder(
   if (old.type === 'MARKET') throw ApiError.unprocessable('INVALID_ORDER', 'A market order cannot be modified');
   if (old.status === 'FILLED') throw ApiError.unprocessable('ORDER_ALREADY_FILLED', 'Order is already filled');
   if (!ACTIVE_STATUSES.includes(old.status as 'NEW')) throw ApiError.unprocessable('ORDER_NOT_ACTIVE', 'Order is no longer active');
+
+  const isExitOrder = old.type === 'TAKE_PROFIT' || old.type === 'STOP_LOSS';
+  if (changes.exitExecution && !isExitOrder) throw ApiError.unprocessable('INVALID_ORDER', 'exitExecution is only for take-profit / stop-loss orders');
+  // REG-01: a TP / SL can switch between MARKET and LIMIT children. MARKET drops the old limit price; LIMIT needs one (new or kept),
+  // which the engine checks before the old order is cancelled (same transaction), so an invalid switch leaves the old protection active.
+  const oldExec = old.exitExecution === 'LIMIT' || old.exitExecution === 'MARKET' ? old.exitExecution : undefined;
+  const exitExecution = isExitOrder ? (changes.exitExecution ?? oldExec) : undefined;
+  const oldLimit = old.limitPrice ? toD(old.limitPrice) : null;
+  const limitPrice = exitExecution === 'MARKET' ? null : (changes.limitPrice ?? oldLimit);
 
   const remaining = toD(old.size).minus(toD(old.filledSize));
   return runOrder(userId, {
@@ -113,7 +123,7 @@ export async function modifyOrder(
     type: old.type,
     size: old.closePosition ? null : (changes.size ?? remaining),
     closePosition: old.closePosition,
-    limitPrice: changes.limitPrice ?? (old.limitPrice ? toD(old.limitPrice) : null),
+    limitPrice,
     triggerPrice: changes.triggerPrice ?? (old.triggerPrice ? toD(old.triggerPrice) : null),
     leverage: old.leverage,
     reduceOnly: old.reduceOnly,
@@ -123,8 +133,8 @@ export async function modifyOrder(
     expiresAt: old.expiresAt,
     positionSide: old.positionSide,
     replaceOrderId: old.id,
-    // A replaced TP / SL keeps its child family (MARKET / LIMIT)
-    exitExecution: old.exitExecution === 'LIMIT' || old.exitExecution === 'MARKET' ? old.exitExecution : undefined,
+    // A replaced TP / SL keeps its child family unless the edit switches it
+    exitExecution,
   });
 }
 
@@ -302,12 +312,13 @@ export async function previewTrade(userId: string, input: PreviewInput) {
 
 export async function listOrders(userId: string, accountId: string, opts: { limit?: number; active?: boolean } = {}) {
   await assertOwner(userId, accountId);
-  return prisma.order.findMany({
+  const orders = await prisma.order.findMany({
     where: { accountId, ...(opts.active ? { status: { in: [...ACTIVE_STATUSES] } } : {}) },
     include: { market: { select: { symbol: true } } },
     orderBy: { createdAt: 'desc' },
     take: opts.limit ?? 50,
   });
+  return withEffectiveSize(accountId, orders);
 }
 
 export async function getOrder(userId: string, accountId: string, orderId: string) {
@@ -320,10 +331,10 @@ export async function getOrder(userId: string, accountId: string, orderId: strin
   return order;
 }
 
-export async function listFills(userId: string, accountId: string, limit = 50) {
+export async function listFills(userId: string, accountId: string, limit = 50, symbol?: string) {
   await assertOwner(userId, accountId);
   return prisma.fill.findMany({
-    where: { accountId },
+    where: { accountId, ...(symbol ? { market: { symbol: symbol.toUpperCase() } } : {}) },
     include: { market: { select: { symbol: true } } },
     orderBy: { createdAt: 'desc' },
     take: limit,

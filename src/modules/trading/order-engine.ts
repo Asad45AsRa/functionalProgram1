@@ -1,3 +1,4 @@
+import { logger } from '../../config/logger';
 import type { Market, Order, OrderSide, OrderStatus, OrderType, PositionSide, Prisma, TimeInForce } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import type { Tx } from '../../config/prisma';
@@ -608,7 +609,67 @@ async function settle(tx: Tx, order: Order, market: Market, exec: Execution, opt
     await armBracket(tx, updated, market, cls.openSide, newFilled.gt(0) ? Decimal.min(newFilled, next.get(cls.openSide)!.size) : cls.openSize);
   }
 
+  // REG-05: the position changed, so the opening part of the other resting orders of this market may have changed too
+  if (opts.enforce) await refreshWorkingReserves(tx, order.accountId, market, order.id);
+
   return { fill, order: updated };
+}
+
+// REG-05: after a position change, recompute the opening portion and margin reserve of every resting order of the market
+// (resting LIMITs and activated STOP_LIMITs; not armed stops, not reduce-only exits) from the live legs, under the same lock /
+// transaction as the fill. Closing capacity is shared deterministically: oldest order first, each order's closing part uses
+// up the leg it reduces. A reserve that grows is validated like a new resting order; if the account cannot support it the
+// order is cancelled with RESERVE_UNAVAILABLE (never left as unreserved opening exposure). A reserve that shrinks is released.
+async function refreshWorkingReserves(tx: Tx, accountId: string, market: Market, exceptId: string) {
+  const resting = await tx.order.findMany({
+    where: {
+      accountId,
+      marketId: market.id,
+      id: { not: exceptId },
+      reduceOnly: false,
+      status: { in: [...ACTIVE_STATUSES] },
+      limitPrice: { not: null },
+      OR: [{ type: 'LIMIT' }, { type: 'STOP_LIMIT', triggeredAt: { not: null } }],
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  if (resting.length === 0) return;
+
+  const state = await loadState(tx, accountId, new Set(resting.map((o) => o.id)));
+  const rows = new Map(state.rows.filter((r) => r.marketId === market.id).map((r) => [rowKey(r.marketId, r.side), { ...r }]));
+  const takerRate = resolveFeeRate({ marketType: market.marketType, liquidity: 'TAKER', schedule: state.settings.fees, makerOverride: market.makerFeeRate, takerOverride: market.takerFeeRate });
+  const mark = resolveMark(market.symbol, rows.get(rowKey(market.id, 'LONG'))?.markPrice ?? rows.get(rowKey(market.id, 'SHORT'))?.markPrice ?? toD(resting[0].limitPrice!));
+  const working = [...state.working];
+
+  for (const o of resting) {
+    const remaining = toD(o.size).minus(toD(o.filledSize));
+    const portion = openingPortion(state, o, market.id, rows, remaining);
+    // The closing part of this order is no longer available to younger orders
+    const closes = remaining.minus(portion);
+    const closedLeg = rows.get(rowKey(market.id, o.side === 'BUY' ? 'SHORT' : 'LONG'));
+    if (closedLeg && closes.gt(0)) closedLeg.size = Decimal.max(ZERO, closedLeg.size.minus(closes));
+
+    const price = toD(o.limitPrice!);
+    const reserved = portion.gt(0) ? reservationFor(portion, price, o.leverage, takerRate) : ZERO;
+    const exposure: WorkingExposure = { marketKey: market.symbol, side: openingSideOf(o.side), remaining: portion, price, reserved };
+    const before = toD(o.reservedMargin);
+    if (reserved.eq(before)) {
+      if (reserved.gt(0)) working.push(exposure);
+      continue;
+    }
+    if (reserved.gt(before)) {
+      try {
+        enforceExposure({ state, market, thisMark: mark, balanceAfter: state.balance, rowsAfter: state.rows, workingBefore: working, workingAfter: [...working, exposure], openSide: openingSideOf(o.side), checkBreach: false });
+      } catch (err) {
+        logger.warn({ orderId: o.id, requiredReserve: reserved.toFixed(), err: err instanceof Error ? err.message : String(err) }, 'Resting order cancelled: its new opening reserve is not supported');
+        await cancelOrderRow(tx, o.id, 'RESERVE_UNAVAILABLE');
+        continue;
+      }
+    }
+    await tx.order.update({ where: { id: o.id }, data: { reservedMargin: reserved.toFixed(), version: { increment: 1 } } });
+    await recordAccountEvent(tx, accountId, 'ORDER_RESERVE_CHANGED', { orderId: o.id, openingSize: portion.toFixed(), reservedBefore: before.toFixed(), reservedAfter: reserved.toFixed() });
+    if (reserved.gt(0)) working.push(exposure);
+  }
 }
 
 // ------------------------- protection (TP / SL / OCO) -------------------------

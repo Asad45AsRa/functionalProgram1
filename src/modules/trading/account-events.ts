@@ -17,6 +17,8 @@ export type AccountEventType =
   | 'ORDER_CANCELLED'
   | 'ORDER_EXPIRED'
   | 'ORDER_REJECTED'
+  // REG-05: the opening reserve of a resting order changed after a position change
+  | 'ORDER_RESERVE_CHANGED'
   | 'FILL'
   | 'POSITION'
   | 'PROTECTION_ARMED'

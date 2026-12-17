@@ -81,9 +81,12 @@ const previewSchema = z
   .refine((v) => v.type !== 'STOP_MARKET' || !!v.triggerPrice, 'A stop order needs a trigger price')
   .refine((v) => v.type !== 'STOP_LIMIT' || (!!v.triggerPrice && !!v.limitPrice), 'A stop limit order needs a trigger price and a limit price');
 
+const fillsQuery = z.object({ symbol: z.string().min(1).max(20).optional(), limit: z.coerce.number().int().min(1).max(2000).default(50) });
+
 const modifySchema = z
-  .object({ size: positive.optional(), limitPrice: positive.optional(), triggerPrice: positive.optional() })
-  .refine((v) => v.size || v.limitPrice || v.triggerPrice, 'Send at least one of size, limitPrice, triggerPrice');
+  .object({ size: positive.optional(), limitPrice: positive.optional(), triggerPrice: positive.optional(), exitExecution: z.enum(['MARKET', 'LIMIT']).optional() })
+  .refine((v) => v.size || v.limitPrice || v.triggerPrice || v.exitExecution, 'Send at least one of size, limitPrice, triggerPrice, exitExecution')
+  .refine((v) => !(v.exitExecution === 'MARKET' && v.limitPrice), 'A market take-profit / stop-loss has no limit price');
 
 const toBracket = (b: z.infer<typeof bracketSchema>) => ({
   takeProfit: b.takeProfit ? { type: b.takeProfit.type, trigger: new Decimal(b.takeProfit.trigger), limit: b.takeProfit.limit ? new Decimal(b.takeProfit.limit) : null } : null,
@@ -239,7 +242,7 @@ export async function tradingRoutes(app: FastifyInstance) {
     return service.getOrder(req.user!.id, accountId, orderId);
   });
 
-  // Modify price / trigger / size. The replacement is validated first, then the old order is cancelled.
+  // Modify price / trigger / size / TP-SL execution family. The replacement is validated first, then the old order is cancelled.
   app.patch('/accounts/:accountId/orders/:orderId', writeLimit, async (req) => {
     const { accountId, orderId } = parse(orderParams, req.params);
     const body = parse(modifySchema, req.body);
@@ -247,6 +250,7 @@ export async function tradingRoutes(app: FastifyInstance) {
       size: body.size ? new Decimal(body.size) : undefined,
       limitPrice: body.limitPrice ? new Decimal(body.limitPrice) : undefined,
       triggerPrice: body.triggerPrice ? new Decimal(body.triggerPrice) : undefined,
+      exitExecution: body.exitExecution,
     });
   });
 
@@ -294,9 +298,11 @@ export async function tradingRoutes(app: FastifyInstance) {
 
   // ---------------------------- history ----------------------------
 
+  // ?symbol=BTC&limit=1000: every execution of one market (chart B / S markers); default the latest 50 of the account
   app.get('/accounts/:accountId/fills', async (req) => {
     const { accountId } = parse(accountParams, req.params);
-    return service.listFills(req.user!.id, accountId);
+    const q = parse(fillsQuery, req.query);
+    return service.listFills(req.user!.id, accountId, q.limit, q.symbol);
   });
 
   // Closed trades (open time, duration, fees, funding), daily ledger balance and reconciled totals

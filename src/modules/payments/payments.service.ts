@@ -26,7 +26,7 @@ import type { Tx } from '../../config/prisma';
 
 // The plan row of one product VERSION (account FK + rule version, CHK-06). Created on first use from the accepted snapshot and
 // never edited: a product change gets a new version and so a new row, existing accounts keep the row they were bought with.
-async function productPlan(snap: ProductSnapshot) {
+export async function productPlan(snap: ProductSnapshot) {
   const where = { productKey_productVersion: { productKey: snap.product, productVersion: snap.version } };
   const existing = await prisma.plan.findUnique({ where });
   if (existing) return existing;

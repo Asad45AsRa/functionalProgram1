@@ -17,6 +17,7 @@ import { adminMarketRoutes } from './admin.markets.routes';
 import { adminViewRoutes } from './admin.views.routes';
 import { adminAffiliateRoutes } from '../affiliates/affiliates.admin.routes';
 import { adminConsoleRoutes } from './console/console.routes';
+import { adminWinnerGrantRoutes } from '../waitlist-grants/waitlist-grants.routes';
 
 const page = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -52,6 +53,8 @@ export async function adminRoutes(app: FastifyInstance) {
   await app.register(adminViewRoutes);
   // Affiliate admin (affiliates, referrals, commissions, payouts, giveaways)
   await app.register(adminAffiliateRoutes);
+  // Free $10K Breeze accounts for the waitlist winners (Account Issuance page)
+  await app.register(adminWinnerGrantRoutes, { prefix: '/winner-grants' });
   // The console API for every other admin page (see console/console.routes.ts). Registered last: its generic /:resource routes only
   // answer names that no route above owns. The older endpoints that used the same paths live under /legacy/....
   await app.register(adminConsoleRoutes);

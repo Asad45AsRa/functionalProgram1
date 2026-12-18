@@ -322,8 +322,24 @@ export async function contentAction(actor: Actor, key: string, action: 'save' | 
 // snapshot, risk floors and ledger deposit as a bought one.
 export async function issueAccount(actor: Actor, body: Row) {
   const reason = needReason(body);
-  const trader = await prisma.user.findFirst({ where: { role: 'USER', OR: [{ id: String(body.traderId ?? '') }, { email: String(body.traderEmail ?? body.traderName ?? '').toLowerCase() }].filter((c) => Object.values(c)[0]) } });
-  must(!!trader, 'Choose an existing trader (id or email).', 400);
+  // Resolve the trader from whatever the admin form sends: id, email, username or display name (case-insensitive).
+  const traderKey = String(body.traderEmail ?? body.traderName ?? '').trim();
+  const traderId = String(body.traderId ?? '').trim();
+  const ors: Prisma.UserWhereInput[] = [];
+  if (traderId) ors.push({ id: traderId });
+  if (traderKey) {
+    ors.push({ email: { equals: traderKey, mode: 'insensitive' } });
+    ors.push({ username: { equals: traderKey, mode: 'insensitive' } });
+    ors.push({ displayName: { equals: traderKey, mode: 'insensitive' } });
+    // The dropdown label falls back to the email prefix when a user has no display name or username
+    ors.push({ email: { startsWith: `${traderKey}@`, mode: 'insensitive' } });
+  }
+  must(ors.length > 0, 'Choose an existing trader (id, email or username).', 400);
+  const matches = await prisma.user.findMany({ where: { role: 'USER', OR: ors }, take: 2 });
+  // Two different users sharing the same display name would be ambiguous, so ask for the email instead
+  must(matches.length <= 1, 'More than one trader has that name. Use the email or id.', 400);
+  const trader = matches[0];
+  must(!!trader, 'Choose an existing trader (id, email or username).', 400);
   const plan = await prisma.plan.findUnique({ where: { id: String(body.planId ?? '') } });
   must(!!plan && plan.isActive, 'Choose an active plan.', 400);
   const purchase = await prisma.purchase.create({ data: { userId: trader!.id, planId: plan!.id, amount: 0, currency: 'USD' } });

@@ -98,6 +98,41 @@ export async function verifyEmailCode(req: FastifyRequest, reply: FastifyReply, 
   return { user: publicUser(user), isNewUser, needsProfile: needsProfile(user) };
 }
 
+// ------------------------------ Staff email code ------------------------------
+
+// Stored under a prefixed key, so customer sign-in codes can never mix with staff codes.
+const staffCodeKey = (emailAddr: string) => `admin:${emailAddr}`;
+
+// Called after the staff password was accepted
+export async function sendAdminLoginCode(emailAddr: string) {
+  const key = staffCodeKey(emailAddr);
+  const last = await prisma.loginCode.findFirst({ where: { email: key, usedAt: null }, orderBy: { createdAt: 'desc' } });
+  // A code sent a moment ago is still valid, so no second email is sent
+  if (last && Date.now() - last.createdAt.getTime() < RESEND_COOLDOWN_S * 1000) return;
+
+  const code = fixedLoginCode ?? String(randomInt(0, 1_000_000)).padStart(6, '0');
+  await prisma.loginCode.create({
+    data: { email: key, codeHash: hashCode(key, code), expiresAt: new Date(Date.now() + CODE_TTL_MS) },
+  });
+  await sendEmail({ to: emailAddr, ...emailTemplates.loginCode(code) });
+}
+
+export async function verifyAdminLoginCode(emailAddr: string, code: string): Promise<boolean> {
+  const key = staffCodeKey(emailAddr);
+  const record = await prisma.loginCode.findFirst({
+    where: { email: key, usedAt: null, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!record || record.attempts >= MAX_ATTEMPTS) return false;
+
+  if (!timingSafeEqual(Buffer.from(record.codeHash, 'hex'), Buffer.from(hashCode(key, code), 'hex'))) {
+    await prisma.loginCode.update({ where: { id: record.id }, data: { attempts: { increment: 1 } } });
+    return false;
+  }
+  await prisma.loginCode.updateMany({ where: { email: key, usedAt: null }, data: { usedAt: new Date() } });
+  return true;
+}
+
 // ------------------------------ Google ------------------------------
 
 export async function signInWithGoogle(req: FastifyRequest, reply: FastifyReply, input: { credential: string } & SignupMeta) {
@@ -165,6 +200,8 @@ async function signInOrCreate(emailAddr: string, meta: SignupMeta, extra: { goog
   });
   // Affiliate program: tell the referrer and re-check their level (best effort, never blocks the sign-up)
   if (user.referredById) void onReferralSignup(user.referredById, user.id);
+  // Welcome email, first sign-up only (sendEmail never throws)
+  void sendEmail({ to: emailAddr, ...emailTemplates.welcome(meta.portal === 'AFFILIATE' ? 'AFFILIATE' : 'TRADER') });
   return { user, isNewUser: true };
 }
 

@@ -95,6 +95,7 @@ export async function saveWallet(userId: string, address: string) {
     const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
     await sendEmail({
       to: user.email,
+      type: 'affiliates',
       subject: 'Your affiliate payout wallet was changed',
       html: `<p>The payout wallet of your Perpeye affiliate account was changed to <b>${shorten(wallet)}</b>.</p><p>Withdrawals are paused for ${config.walletChangeCooldownHours} hours after a change. If this was not you, sign out of all devices and contact support.</p>`,
     });
@@ -209,7 +210,7 @@ export async function approveAffiliatePayout(id: string, adminId: string) {
   if (done.count === 0) throw ApiError.conflict('This payout was changed by someone else');
   await audit({ actorId: adminId, action: 'affiliate.payout_approved', entity: 'AffiliatePayout', entityId: id, metadata: { amount: p.amount.toString() } });
   await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Withdrawal approved', body: `Your withdrawal of $${money(p.amount)} was approved and will be sent soon.`, href: AFFILIATE_HREF.payouts });
-  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('APPROVED', money(p.amount)) });
+  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('APPROVED', money(p.amount)), type: 'affiliates' });
 }
 
 // Reject: the commissions go back to "withdrawable" so the affiliate can request again.
@@ -227,7 +228,7 @@ export async function rejectAffiliatePayout(id: string, adminId: string, reason:
     await audit({ actorId: adminId, action: 'affiliate.payout_rejected', entity: 'AffiliatePayout', entityId: id, metadata: { reason, amount: p.amount.toString() } }, tx);
   });
   await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Withdrawal rejected', body: `Your withdrawal of $${money(p.amount)} was rejected: ${reason}`, href: AFFILIATE_HREF.payouts });
-  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('REJECTED', money(p.amount)) });
+  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('REJECTED', money(p.amount)), type: 'affiliates' });
 }
 
 // Paid: the admin sent USDC on BNB Smart Chain outside the system and saves the transaction hash as proof.
@@ -251,5 +252,5 @@ export async function markAffiliatePayoutPaid(id: string, adminId: string, txHas
     await audit({ actorId: adminId, action: 'affiliate.payout_paid', entity: 'AffiliatePayout', entityId: id, metadata: { txHash: hash, amount: p.amount.toString() } }, tx);
   });
   await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Payout sent', body: `Your $${money(p.amount)} payout was sent in ${ASSET}.`, href: AFFILIATE_HREF.payouts });
-  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('PAID', money(p.amount)) });
+  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('PAID', money(p.amount)), type: 'affiliates' });
 }

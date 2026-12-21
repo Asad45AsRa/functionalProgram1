@@ -2,6 +2,7 @@ import type { AffiliateLevel, AffiliateProfile, GiveawayRequestStatus, Prisma, U
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { Decimal, toD, ZERO } from '../../utils/decimal';
+import { emailTemplates, sendEmail } from '../../services/email.service';
 import { audit } from '../audit/audit.service';
 import { notifyGiveaway } from './affiliates.perks';
 import {
@@ -235,6 +236,10 @@ export async function createAffiliate(input: CreateAffiliateInput, actorId: stri
     await audit({ actorId, action: 'affiliate.created', entity: 'Affiliate', entityId: user.id, metadata: { email, code, existingUser: !!existing } }, tx);
     return user.id;
   });
+  // Partnership email for a newly added, active affiliate
+  if (input.status !== 'suspended' && !existing?.portals.includes('AFFILIATE')) {
+    void sendEmail({ to: email, ...emailTemplates.partnerInvite(input.name.trim()) });
+  }
   return getAffiliate(id);
 }
 

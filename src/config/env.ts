@@ -151,8 +151,8 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 export const isProd = env.APP_ENV === 'production';
-// Never in production, whatever the env says.
-export const fixedLoginCode = isProd ? undefined : env.FIXED_LOGIN_CODE;
+// Fixed sign-in code is switched off: every code is random and sent by email, even if FIXED_LOGIN_CODE is set.
+export const fixedLoginCode: string | undefined = undefined;
 export const freeCheckout = !isProd && env.FREE_CHECKOUT === 'true';
 export const launchSymbols = env.LAUNCH_SYMBOLS.split(',')
   .map((s) => s.trim().toUpperCase())

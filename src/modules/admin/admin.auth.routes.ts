@@ -11,6 +11,7 @@ import { verifyPassword } from '../../utils/password';
 import { signMfaChallengeToken, verifyMfaChallengeToken } from '../../utils/tokens';
 import { parse } from '../../utils/validate';
 import { audit } from '../audit/audit.service';
+import { sendAdminLoginCode, verifyAdminLoginCode } from '../auth/auth.service';
 import { endSession, startSession } from '../auth/session';
 import { toAdminUser } from '../rbac/rbac.service';
 import { getSetting } from '../settings/settings.service';
@@ -49,6 +50,8 @@ export async function adminAuthRoutes(app: FastifyInstance) {
       if (!user.mfaSecret) await prisma.user.update({ where: { id: user.id }, data: { mfaSecret: encrypt(secret) } });
       otpauthUrl = authenticator.keyuri(user.email, env.MFA_ISSUER, secret);
     }
+    // A 6-digit code is also emailed from security@. /verify-2fa accepts it or the authenticator app code.
+    await sendAdminLoginCode(user.email);
     return { challengeId: signMfaChallengeToken(user.id), twoFactorSetupRequired: !user.mfaEnabled, ...(otpauthUrl ? { otpauthUrl } : {}) };
   });
 
@@ -61,17 +64,19 @@ export async function adminAuthRoutes(app: FastifyInstance) {
     }
     // Testing: FIXED_LOGIN_CODE (never in production) is accepted for staff too, same as for customers. Remove it from .env to go back to the app code.
     const fixedOk = !!fixedLoginCode && code === fixedLoginCode;
-    if (!fixedOk && !authenticator.check(code, decrypt(user.mfaSecret))) {
+    const appOk = !fixedOk && authenticator.check(code, decrypt(user.mfaSecret));
+    const emailOk = !fixedOk && !appOk && (await verifyAdminLoginCode(user.email, code));
+    if (!fixedOk && !appOk && !emailOk) {
       await audit({ actorId: user.id, action: 'admin.2fa.failed', ip: req.ip });
       throw new ApiError(401, 'BAD_CODE', 'That code is not correct.');
     }
 
     const updated = await prisma.user.update({
       where: { id: user.id },
-      data: { lastLoginAt: new Date(), ...(user.mfaEnabled ? {} : { mfaEnabled: true }) },
+      data: { lastLoginAt: new Date(), ...(user.mfaEnabled || emailOk ? {} : { mfaEnabled: true }) },
     });
     await startSession(req, reply, updated, 'admin', true);
-    await audit({ actorId: user.id, action: user.mfaEnabled ? 'admin.login' : 'admin.login.2fa_enabled', ip: req.ip });
+    await audit({ actorId: user.id, action: user.mfaEnabled || emailOk ? 'admin.login' : 'admin.login.2fa_enabled', ip: req.ip });
     return { user: await toAdminUser(updated.id) };
   });
 

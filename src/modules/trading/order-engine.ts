@@ -610,7 +610,8 @@ async function settle(tx: Tx, order: Order, market: Market, exec: Execution, opt
   }
 
   // REG-05: the position changed, so the opening part of the other resting orders of this market may have changed too
-  if (opts.enforce) await refreshWorkingReserves(tx, order.accountId, market, order.id);
+  // This includes TP / SL and forced fills (enforce = false), because they change the position as well
+  await refreshWorkingReserves(tx, order.accountId, market, order.id);
 
   return { fill, order: updated };
 }
@@ -625,7 +626,6 @@ async function refreshWorkingReserves(tx: Tx, accountId: string, market: Market,
     where: {
       accountId,
       marketId: market.id,
-      id: { not: exceptId },
       reduceOnly: false,
       status: { in: [...ACTIVE_STATUSES] },
       limitPrice: { not: null },
@@ -633,15 +633,31 @@ async function refreshWorkingReserves(tx: Tx, accountId: string, market: Market,
     },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
-  if (resting.length === 0) return;
+  // The order that was just filled already has its reserve from settle(); only the other orders are recomputed
+  const others = resting.filter((o) => o.id !== exceptId);
+  if (others.length === 0) return;
 
-  const state = await loadState(tx, accountId, new Set(resting.map((o) => o.id)));
+  const state = await loadState(tx, accountId, new Set(others.map((o) => o.id)));
   const rows = new Map(state.rows.filter((r) => r.marketId === market.id).map((r) => [rowKey(r.marketId, r.side), { ...r }]));
   const takerRate = resolveFeeRate({ marketType: market.marketType, liquidity: 'TAKER', schedule: state.settings.fees, makerOverride: market.makerFeeRate, takerOverride: market.takerFeeRate });
-  const mark = resolveMark(market.symbol, rows.get(rowKey(market.id, 'LONG'))?.markPrice ?? rows.get(rowKey(market.id, 'SHORT'))?.markPrice ?? toD(resting[0].limitPrice!));
+  const mark = resolveMark(market.symbol, rows.get(rowKey(market.id, 'LONG'))?.markPrice ?? rows.get(rowKey(market.id, 'SHORT'))?.markPrice ?? toD(others[0].limitPrice!));
   const working = [...state.working];
+  const growing: { id: string; portion: Decimal; reserved: Decimal; before: Decimal; exposure: WorkingExposure }[] = [];
 
-  for (const o of resting) {
+  // A remainder of the filled order that still rests keeps its claim on the closing capacity
+  const filled = resting.find((o) => o.id === exceptId);
+  if (filled) {
+    const left = toD(filled.size).minus(toD(filled.filledSize));
+    const closedLeg = rows.get(rowKey(market.id, filled.side === 'BUY' ? 'SHORT' : 'LONG'));
+    if (closedLeg) closedLeg.size = Decimal.max(ZERO, closedLeg.size.minus(left));
+  }
+
+  const saveReserve = async (orderId: string, portion: Decimal, before: Decimal, reserved: Decimal) => {
+    await tx.order.update({ where: { id: orderId }, data: { reservedMargin: reserved.toFixed(), version: { increment: 1 } } });
+    await recordAccountEvent(tx, accountId, 'ORDER_RESERVE_CHANGED', { orderId, openingSize: portion.toFixed(), reservedBefore: before.toFixed(), reservedAfter: reserved.toFixed() });
+  };
+
+  for (const o of others) {
     const remaining = toD(o.size).minus(toD(o.filledSize));
     const portion = openingPortion(state, o, market.id, rows, remaining);
     // The closing part of this order is no longer available to younger orders
@@ -653,22 +669,25 @@ async function refreshWorkingReserves(tx: Tx, accountId: string, market: Market,
     const reserved = portion.gt(0) ? reservationFor(portion, price, o.leverage, takerRate) : ZERO;
     const exposure: WorkingExposure = { marketKey: market.symbol, side: openingSideOf(o.side), remaining: portion, price, reserved };
     const before = toD(o.reservedMargin);
-    if (reserved.eq(before)) {
-      if (reserved.gt(0)) working.push(exposure);
+    if (reserved.gt(before)) {
+      growing.push({ id: o.id, portion, reserved, before, exposure });
       continue;
     }
-    if (reserved.gt(before)) {
-      try {
-        enforceExposure({ state, market, thisMark: mark, balanceAfter: state.balance, rowsAfter: state.rows, workingBefore: working, workingAfter: [...working, exposure], openSide: openingSideOf(o.side), checkBreach: false });
-      } catch (err) {
-        logger.warn({ orderId: o.id, requiredReserve: reserved.toFixed(), err: err instanceof Error ? err.message : String(err) }, 'Resting order cancelled: its new opening reserve is not supported');
-        await cancelOrderRow(tx, o.id, 'RESERVE_UNAVAILABLE');
-        continue;
-      }
-    }
-    await tx.order.update({ where: { id: o.id }, data: { reservedMargin: reserved.toFixed(), version: { increment: 1 } } });
-    await recordAccountEvent(tx, accountId, 'ORDER_RESERVE_CHANGED', { orderId: o.id, openingSize: portion.toFixed(), reservedBefore: before.toFixed(), reservedAfter: reserved.toFixed() });
+    if (!reserved.eq(before)) await saveReserve(o.id, portion, before, reserved);
     if (reserved.gt(0)) working.push(exposure);
+  }
+
+  // Reserves that grow are validated last (oldest first), against every reserve that stays or shrinks
+  for (const g of growing) {
+    try {
+      enforceExposure({ state, market, thisMark: mark, balanceAfter: state.balance, rowsAfter: state.rows, workingBefore: working, workingAfter: [...working, g.exposure], openSide: g.exposure.side, checkBreach: false });
+    } catch (err) {
+      logger.warn({ orderId: g.id, requiredReserve: g.reserved.toFixed(), err: err instanceof Error ? err.message : String(err) }, 'Resting order cancelled: its new opening reserve is not supported');
+      await cancelOrderRow(tx, g.id, 'RESERVE_UNAVAILABLE');
+      continue;
+    }
+    await saveReserve(g.id, g.portion, g.before, g.reserved);
+    working.push(g.exposure);
   }
 }
 
@@ -1305,6 +1324,28 @@ async function restOrder(tx: Tx, order: Order, market: Market, ignore: ReadonlyS
   if (order.reduceOnly) return order; // exits reserve nothing
   const state = await loadState(tx, order.accountId, new Set([order.id, ...ignore]));
   const rows = new Map(state.rows.map((r) => [rowKey(r.marketId, r.side), r]));
+  // REG-05: closing capacity already claimed by other resting orders of the same side is not available to this order
+  const others = await tx.order.findMany({
+    where: {
+      accountId: order.accountId,
+      marketId: market.id,
+      side: order.side,
+      id: { notIn: [order.id, ...ignore] },
+      reduceOnly: false,
+      status: { in: [...ACTIVE_STATUSES] },
+      limitPrice: { not: null },
+      OR: [{ type: 'LIMIT' }, { type: 'STOP_LIMIT', triggeredAt: { not: null } }],
+    },
+    select: { size: true, filledSize: true },
+  });
+  const closedKey = rowKey(market.id, order.side === 'BUY' ? 'SHORT' : 'LONG');
+  const closedLeg = rows.get(closedKey);
+  if (closedLeg) {
+    const claimed = others.reduce((s, o) => s.plus(toD(o.size).minus(toD(o.filledSize))), ZERO);
+    const free = Decimal.max(ZERO, closedLeg.size.minus(claimed));
+    if (free.gt(0)) rows.set(closedKey, { ...closedLeg, size: free });
+    else rows.delete(closedKey);
+  }
   const remaining = toD(order.size).minus(toD(order.filledSize));
   const portion = openingPortion(state, order, market.id, rows, remaining);
   if (portion.lte(0)) return order;

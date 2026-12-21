@@ -328,7 +328,8 @@ export async function getOrder(userId: string, accountId: string, orderId: strin
     include: { market: { select: { symbol: true } }, fills: { orderBy: { createdAt: 'asc' } } },
   });
   if (!order) throw ApiError.notFound('Order not found');
-  return order;
+  const [withSize] = await withEffectiveSize(accountId, [order]);
+  return withSize;
 }
 
 export async function listFills(userId: string, accountId: string, limit = 50, symbol?: string) {

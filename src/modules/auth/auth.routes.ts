@@ -26,7 +26,7 @@ export async function authRoutes(app: FastifyInstance) {
     const body = parse(emailVerifySchema, req.body);
     return service.verifyEmailCode(req, reply, body.email, body.code);
   });
-  app.post('/google', strictLimit, async (req, reply) => service.signInWithGoogle(req, reply, parse(googleSchema, req.body)));
+  app.post('/google', strictLimit, async (req) => service.signInWithGoogle(parse(googleSchema, req.body)));
 
   app.get('/username-available', async (req) => service.isUsernameAvailable(parse(usernameQuerySchema, req.query).username));
 

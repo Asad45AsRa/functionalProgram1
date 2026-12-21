@@ -36,6 +36,9 @@ const schema = z.object({
   // Google sign-in (Google Identity Services client id). Empty = Google sign-in disabled.
   GOOGLE_CLIENT_ID: z.string().optional().default(''),
 
+  // Firebase project id, used to verify Google sign-in tokens. Empty = Google sign-in disabled.
+  FIREBASE_PROJECT_ID: z.string().optional().default(''),
+
   // TESTING ONLY: every customer sign-in code is this value (e.g. 654321) instead of a random one.
   // Anyone could sign in as anyone with it, so it is ignored in production (see fixedLoginCode below).
   FIXED_LOGIN_CODE: z.string().regex(/^\d{6}$/, 'FIXED_LOGIN_CODE must be 6 digits').optional(),

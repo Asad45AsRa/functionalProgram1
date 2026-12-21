@@ -1,3 +1,5 @@
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { createHmac, randomInt, timingSafeEqual } from 'crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Portal, Prisma, User } from '@prisma/client';
@@ -135,21 +137,25 @@ export async function verifyAdminLoginCode(emailAddr: string, code: string): Pro
 
 // ------------------------------ Google ------------------------------
 
-export async function signInWithGoogle(req: FastifyRequest, reply: FastifyReply, input: { credential: string } & SignupMeta) {
-  if (!env.GOOGLE_CLIENT_ID) throw new ApiError(503, 'GOOGLE_DISABLED', 'Google sign-in is not configured yet');
+// The Firebase app only needs the project id to verify ID tokens (no service account key).
+const firebaseApp = env.FIREBASE_PROJECT_ID ? initializeApp({ projectId: env.FIREBASE_PROJECT_ID }) : null;
 
-  // Google verifies the signature and expiry; we check it was issued for our app and the email is verified.
-  const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(input.credential)}`);
-  const info = (await res.json().catch(() => ({}))) as { aud?: string; sub?: string; email?: string; email_verified?: string | boolean };
-  if (!res.ok || info.aud !== env.GOOGLE_CLIENT_ID || !info.sub || !info.email || String(info.email_verified) !== 'true') {
+// Google button: Firebase proves which Google email was picked, then the usual 6-digit code is emailed.
+// The session is created by /auth/email/verify, the same as the email flow.
+export async function signInWithGoogle(input: { credential: string } & SignupMeta) {
+  if (!firebaseApp) throw new ApiError(503, 'GOOGLE_DISABLED', 'Google sign-in is not configured yet');
+
+  // Checks the signature, expiry, issuer and that the token belongs to our Firebase project.
+  const token = await getAuth(firebaseApp)
+    .verifyIdToken(input.credential)
+    .catch(() => null);
+  if (!token?.email || !token.email_verified || token.firebase.sign_in_provider !== 'google.com') {
     throw ApiError.unauthorized('Google sign-in failed. Try again.');
   }
 
-  const emailAddr = info.email.toLowerCase();
-  const { user, isNewUser } = await signInOrCreate(emailAddr, input, { googleSub: info.sub });
-  await startSession(req, reply, user, 'customer', false);
-  await audit({ actorId: user.id, action: isNewUser ? 'auth.signup.google' : 'auth.login.google', ip: req.ip });
-  return { user: publicUser(user), isNewUser, needsProfile: needsProfile(user) };
+  const emailAddr = token.email.toLowerCase();
+  const sent = await startEmailSignIn({ ...input, email: emailAddr });
+  return { ...sent, email: emailAddr };
 }
 
 // ------------------------------ Shared ------------------------------

@@ -5,6 +5,7 @@ import { parse } from '../../utils/validate';
 import { DEFAULT_CANDLE_LIMIT, isCandleInterval, loadCandles, MAX_CANDLE_LIMIT } from './candle.service';
 import { getMarketOrThrow } from './market.service';
 import { priceFeed } from './price-feed';
+import { fetchFundingHistory } from './hyperliquid.client';
 import {
   DEFAULT_BOOK_DEPTH,
   DEFAULT_CHART_INTERVAL,
@@ -17,6 +18,12 @@ import {
   MAX_BOOK_DEPTH,
   MAX_TRADES_LIMIT,
 } from './terminal.service';
+
+const fundingQuery = z.object({ range: z.enum(['24H', '1W', '1M']).default('1W') });
+const FUNDING_RANGE_MS = { '24H': 86_400_000, '1W': 7 * 86_400_000, '1M': 30 * 86_400_000 } as const;
+// Hourly rates change once an hour, so a short cache keeps chart views from hitting Hyperliquid on every request
+const fundingCache = new Map<string, { at: number; body: unknown }>();
+const FUNDING_CACHE_MS = 60_000;
 
 const symbolParams = z.object({ symbol: z.string().min(1).max(32) });
 const bootstrapQuery = z.object({ symbol: z.string().min(1).max(32).optional() });
@@ -87,5 +94,29 @@ export async function terminalRoutes(app: FastifyInstance) {
       limit: query.limit,
     });
     return { symbol: market.symbol, interval: query.interval, candles, ts: Date.now() };
+  });
+
+  // Hourly funding rate history (oldest first) for the terminal Funding tab. rate is the hourly fraction (0.0001 = 0.01%).
+  app.get('/markets/:symbol/funding', async (req) => {
+    const { symbol } = parse(symbolParams, req.params);
+    const { range } = parse(fundingQuery, req.query);
+    const market = await getMarketOrThrow(symbol);
+    const key = `${market.symbol}:${range}`;
+    const hit = fundingCache.get(key);
+    if (hit && Date.now() - hit.at < FUNDING_CACHE_MS) return hit.body;
+
+    const coin = priceFeed.getCoin(market.symbol) ?? market.hlKey;
+    const end = Date.now();
+    const rates: { time: number; rate: string }[] = [];
+    // Hyperliquid returns at most 500 entries per call, so a month (720 hours) takes two pages
+    for (let from = end - FUNDING_RANGE_MS[range], page = 0; page < 4; page++) {
+      const rows = await fetchFundingHistory(coin, from, end);
+      for (const r of rows) if (!rates.length || r.time > rates[rates.length - 1].time) rates.push({ time: r.time, rate: r.fundingRate });
+      if (rows.length < 500) break;
+      from = rows[rows.length - 1].time + 1;
+    }
+    const body = { symbol: market.symbol, range, rates, ts: end };
+    fundingCache.set(key, { at: end, body });
+    return body;
   });
 }

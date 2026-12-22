@@ -47,6 +47,11 @@ const schema = z.object({
   // no affiliate commission). Every other checkout rule still applies. Ignored in production (see freeCheckout below).
   FREE_CHECKOUT: z.enum(['true', 'false']).optional(),
 
+  // Default limits for prisma.$transaction (Prisma defaults: wait 2000 ms for a connection, run 5000 ms). Raise them only for a far-away
+  // database (e.g. a local backend on a remote Neon database), where one round trip can take hundreds of milliseconds.
+  PRISMA_TX_MAX_WAIT_MS: z.coerce.number().int().min(100).default(2000),
+  PRISMA_TX_TIMEOUT_MS: z.coerce.number().int().min(1000).default(5000),
+
   // B35: which proxies may set the client IP (X-Forwarded-For). "true" trusts every hop (only safe when the API is reachable ONLY through
   // the platform proxy, e.g. Render). A number = that many proxy hops, a comma separated list = those proxy addresses / CIDRs, "false" = none.
   TRUST_PROXY: z.string().default('true'),

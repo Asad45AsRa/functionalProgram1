@@ -2,7 +2,7 @@ import { createRiskDispatcher } from './risk-scheduler';
 import type { AccountStatus, Prisma, RiskEventType } from '@prisma/client';
 import { env, fundingEnabled } from '../../config/env';
 import { logger } from '../../config/logger';
-import { prisma, type Tx } from '../../config/prisma';
+import { prisma, type Tx, txLimits } from '../../config/prisma';
 import { Decimal, toD, ZERO } from '../../utils/decimal';
 import { audit } from '../audit/audit.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
@@ -257,7 +257,7 @@ export async function lockAccount(
       await applyLock(tx, accountId, status, eventType, reason, details, actorId);
       return true;
     },
-    { timeout: 15_000 },
+    txLimits({ timeout: 15_000 }),
   );
   if (applied) tradingEvents.accountChanged(accountId, 'risk');
   return applied;
@@ -394,7 +394,8 @@ async function enforceInTx(tx: Tx, accountId: string): Promise<Outcome[]> {
     }
 
     // 3) Evaluation target (eligible closed net, no minimum trading days). Never while a funding debit is due but not booked.
-    if (round === 0 && result.targetEnabled && snapshot.equity.gte(result.targetBalance) && snapshot.liabilities.lte(0)) {
+    // A free demo shows its target progress but never passes to a funded account
+    if (round === 0 && result.targetEnabled && account.plan.productKey !== 'DEMO' && snapshot.equity.gte(result.targetBalance) && snapshot.liabilities.lte(0)) {
       const exitFees = await estimateExitFees(tx, snapshot);
       const eligible = await eligibleNetOf(tx, accountId);
       // Projection: closed eligible net + floating PnL - the exit fees of closing everything now
@@ -438,7 +439,7 @@ export async function evaluateAccount(accountId: string) {
 
   let outcomes: Outcome[];
   try {
-    outcomes = await prisma.$transaction((tx) => enforceInTx(tx, accountId), { timeout: 15_000, maxWait: 5_000 });
+    outcomes = await prisma.$transaction((tx) => enforceInTx(tx, accountId), txLimits({ timeout: 15_000, maxWait: 5_000 }));
   } catch (err) {
     if (err instanceof PassNotSettledError) {
       logger.info({ accountId, settled: err.settledBalance.toString(), target: err.targetBalance.toString() }, 'Profit target not reached after the exit fees, no pass');
@@ -623,7 +624,7 @@ export async function runForcedCloseWorker(now: Date = new Date()): Promise<numb
           const final = await finalizeBatch(tx, id);
           return { done: true as const, outcome: final ?? escalated };
         },
-        { timeout: 15_000, maxWait: 5_000 },
+        txLimits({ timeout: 15_000, maxWait: 5_000 }),
       );
       progressed++;
       if (outcome.done || outcome.outcome) {
@@ -788,7 +789,7 @@ async function resetOneAccount(accountId: string, boundary: Date, now: Date): Pr
       });
       return true;
     },
-    { timeout: 15_000 },
+    txLimits({ timeout: 15_000 }),
   );
 }
 

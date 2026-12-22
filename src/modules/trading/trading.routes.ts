@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { startDemo } from './demo.service';
 import { z } from 'zod';
 import { requirePortal } from '../../middleware/auth';
 import { ApiError } from '../../utils/api-error';
@@ -112,6 +113,12 @@ export async function tradingRoutes(app: FastifyInstance) {
   };
 
   app.get('/accounts', async (req) => service.listMyAccounts(req.user!.id));
+
+  // Free demo account: returns the active demo, or opens one (admin "demo" settings). 201 when a new one was created.
+  app.post('/demo', writeLimit, async (req, reply) => {
+    const { account, created } = await startDemo(req.user!.id);
+    return reply.code(created ? 201 : 200).send({ account, created });
+  });
 
   // The trader's own events for the bell (activations, breaches, target reached, payouts), newest first
   app.get('/notifications', async (req) => service.listMyNotifications(req.user!.id));

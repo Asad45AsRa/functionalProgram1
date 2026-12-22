@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import type { Prisma } from '@prisma/client';
-import { prisma } from '../../../config/prisma';
+import { prisma, txLimits } from '../../../config/prisma';
 import { EXPLORER_TX_URL } from '../../../config/constants';
 import { ApiError } from '../../../utils/api-error';
 import { toD } from '../../../utils/decimal';
@@ -313,7 +313,7 @@ export async function runLedgerReconciliation(actor: Actor) {
   const startedAt = Date.now();
   const { accounts, sums } = await prisma.$transaction(
     async (tx) => ({ sums: await tx.ledgerEntry.groupBy({ by: ['accountId'], _sum: { amount: true } }), accounts: await tx.tradingAccount.findMany({ select: { id: true, balance: true } }) }),
-    { isolationLevel: 'RepeatableRead', timeout: 60_000 },
+    txLimits({ isolationLevel: 'RepeatableRead', timeout: 60_000 }),
   );
   const byAccount = new Map(sums.map((s) => [s.accountId, toD(s._sum.amount ?? 0)]));
   const runId = `RUN-${(await prisma.adminRecord.count({ where: { resource: 'ledger-runs' } })) + 1}`;

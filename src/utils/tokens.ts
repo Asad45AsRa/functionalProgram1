@@ -8,6 +8,8 @@ export interface AccessPayload {
   role: Role;
   // true when the session passed MFA (required for staff)
   mfa: boolean;
+  /** Session (refresh token row) id: lets a signed-out device's access token be refused before it expires. */
+  sid?: string;
 }
 
 export interface VerifiedAccess extends AccessPayload {
@@ -15,9 +17,10 @@ export interface VerifiedAccess extends AccessPayload {
   iat: number;
 }
 
-export function signAccessToken(payload: AccessPayload): string {
+/** expiresInSec: lifetime in seconds (sessions pass their remaining time); default ACCESS_TOKEN_TTL. */
+export function signAccessToken(payload: AccessPayload, expiresInSec?: number): string {
   return jwt.sign({ ...payload, typ: 'access' }, env.JWT_ACCESS_SECRET, {
-    expiresIn: env.ACCESS_TOKEN_TTL as jwt.SignOptions['expiresIn'],
+    expiresIn: (expiresInSec ?? env.ACCESS_TOKEN_TTL) as jwt.SignOptions['expiresIn'],
   });
 }
 
@@ -25,7 +28,7 @@ export function verifyAccessToken(token: string): VerifiedAccess {
   try {
     const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET) as jwt.JwtPayload;
     if (decoded.typ !== 'access') throw new Error('wrong token type');
-    return { sub: decoded.sub as string, role: decoded.role, mfa: Boolean(decoded.mfa), iat: Number(decoded.iat ?? 0) };
+    return { sub: decoded.sub as string, role: decoded.role, mfa: Boolean(decoded.mfa), iat: Number(decoded.iat ?? 0), ...(typeof decoded.sid === 'string' ? { sid: decoded.sid } : {}) };
   } catch {
     throw ApiError.unauthorized('Invalid or expired token');
   }

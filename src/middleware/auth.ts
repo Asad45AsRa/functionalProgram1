@@ -17,7 +17,12 @@ import { appOf, readAccessCookie, refreshFromCookie } from '../modules/auth/sess
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
-async function loadUser(req: FastifyRequest, userId: string, mfa: boolean, issuedAtSec?: number) {
+async function loadUser(req: FastifyRequest, userId: string, mfa: boolean, issuedAtSec?: number, sid?: string) {
+  // A long-lived access token is only good while its session is: signed out on that device, or expired, means refused
+  if (sid) {
+    const session = await prisma.refreshToken.findUnique({ where: { id: sid }, select: { userId: true, revokedAt: true, expiresAt: true } });
+    if (!session || session.userId !== userId || session.revokedAt || session.expiresAt <= new Date()) return false;
+  }
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { id: true, email: true, role: true, portals: true, isActive: true, deletedAt: true, tokensValidAfter: true },
@@ -39,7 +44,7 @@ export const authenticate: Guard = async (req, reply) => {
   if (access) {
     try {
       const payload = verifyAccessToken(access);
-      if (await loadUser(req, payload.sub, payload.mfa, payload.iat)) return;
+      if (await loadUser(req, payload.sub, payload.mfa, payload.iat, payload.sid)) return;
     } catch {
       // expired or invalid: fall through to the refresh cookie
     }

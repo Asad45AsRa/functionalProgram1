@@ -65,6 +65,53 @@ const layout = (title: string, message: string): string =>
 <p style="color:#A0A0A0;font-size:13px;line-height:20px;margin:0">Questions, complaints or privacy requests? Write to <a href="mailto:${SUPPORT_ADDRESS}" style="color:#99804A">${SUPPORT_ADDRESS}</a>.</p>
 </div></div>`;
 
+// ---------------------------------------------------------------------
+// Branded layout with a banner image (design: Perpeye email templates PDF)
+// ---------------------------------------------------------------------
+// Email clients can only load images from a public URL, so this is not FRONTEND_URL (localhost in development).
+// The files live in the frontend under public/emails. File names are case sensitive on the server.
+const BANNER_BASE_URL = 'https://perpeye.xyz/emails';
+
+// Same action button as the frontend (GoldButton): white to #99804A gradient, dark text, square corners.
+// background-color is the fallback for clients that drop gradients (Outlook desktop).
+const goldButton = (label: string, href: string): string =>
+  `<a href="${href}" style="display:block;background-color:#99804A;background-image:linear-gradient(90deg,#FFFFFF 6.863%,#99804A 88.235%);color:#0F0F0F;font-size:14px;line-height:41px;text-align:center;text-decoration:none">${label}</a>`;
+
+interface BrandedEmail {
+  banner: string; // file name inside public/emails
+  title: string;
+  message: string;
+  boxLabel: string;
+  boxValue: string;
+  boxNote?: string;
+  isCode?: boolean; // large, spaced digits
+  button?: { label: string; path: string };
+}
+
+const brandedLayout = (mail: BrandedEmail): string => {
+  const valueStyle = mail.isCode ? 'font-size:34px;line-height:44px;letter-spacing:10px;padding-left:10px' : 'font-size:18px;line-height:26px';
+  const appUrl = env.FRONTEND_URL.replace(/\/$/, '');
+  return `<div style="background:#000000;padding:24px 12px;font-family:Arial,Helvetica,sans-serif">
+<div style="max-width:560px;margin:0 auto;background:#0F0F0F;border:1px solid #2E2E2E;border-radius:16px;padding:24px;text-align:center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-bottom:1px solid #2E2E2E"><tr>
+<td align="left" style="padding-bottom:16px;color:#C9B27A;font-size:18px;font-weight:700">PERPEYE</td>
+<td align="right" style="padding-bottom:16px;color:#8A8A8A;font-size:12px">perpeye.xyz</td>
+</tr></table>
+<img src="${BANNER_BASE_URL}/${mail.banner}" alt="${mail.title}" width="510" style="display:block;width:100%;height:auto;border:0;margin:24px 0 0">
+<h1 style="color:#FFFFFF;font-size:24px;line-height:32px;margin:24px 0 12px">${mail.title}</h1>
+<p style="color:#A0A0A0;font-size:14px;line-height:22px;margin:0 0 24px">${mail.message}</p>
+<div style="background:#141414;border:1px solid #2E2E2E;border-radius:12px;padding:18px 12px;margin:0 0 20px">
+<div style="color:#C9B27A;font-size:12px;margin-bottom:8px">${mail.boxLabel}</div>
+<div style="color:#F0DCA8;font-weight:700;${valueStyle}">${mail.boxValue}</div>
+${mail.boxNote ? `<div style="color:#8A8A8A;font-size:12px;margin-top:8px">${mail.boxNote}</div>` : ''}
+</div>
+${mail.button ? goldButton(mail.button.label, `${appUrl}${mail.button.path}`) : ''}
+<div style="border-top:1px solid #2E2E2E;margin-top:28px;padding-top:16px;color:#8A8A8A;font-size:12px;line-height:20px">
+Perpeye &nbsp;|&nbsp; <a href="mailto:${SUPPORT_ADDRESS}" style="color:#8A8A8A">Support Center</a><br>This is an automated account notification.
+</div>
+</div></div>`;
+};
+
 export const emailTemplates = {
   // First sign-up only (email code or Google)
   welcome: (portal: 'TRADER' | 'AFFILIATE') =>
@@ -77,7 +124,14 @@ export const emailTemplates = {
       : {
           type: 'noreply' as SenderType,
           subject: 'Welcome to Perpeye',
-          html: layout('Welcome to Perpeye', 'Your account is ready. Open your dashboard to choose a trading challenge.'),
+          html: brandedLayout({
+            banner: 'Welcome.png',
+            title: 'Welcome to Perpeye',
+            message: 'Welcome aboard. Your trading journey starts here. Explore your dashboard and discover the accounts available to you.',
+            boxLabel: 'Your next step',
+            boxValue: 'Explore your dashboard',
+            button: { label: 'Get Started', path: '/dashboard' },
+          }),
         },
   // An admin added this person as an affiliate partner
   partnerInvite: (name: string) => ({
@@ -89,14 +143,15 @@ export const emailTemplates = {
   loginCode: (code: string) => ({
     type: 'security' as SenderType,
     subject: `${code} is your Perpeye sign-in code`,
-    // Same look as the sign-up screens: #0F0F0F card, #99804A gold. Inline styles only (email clients).
-    html: `<div style="background:#000000;padding:32px 16px;font-family:Arial,Helvetica,sans-serif">
-<div style="max-width:440px;margin:0 auto;background:#0F0F0F;border:1px solid #2E2E2E;border-radius:16px;padding:32px;text-align:center">
-<div style="color:#99804A;font-size:22px;font-weight:700;letter-spacing:1px">Perpeye</div>
-<p style="color:#FFFFFF;font-size:16px;margin:24px 0 8px">Your sign-in code</p>
-<div style="color:#99804A;font-size:34px;font-weight:700;letter-spacing:10px;padding:16px 0 16px 10px;border:1px solid #99804A;border-radius:12px;margin:16px 0">${code}</div>
-<p style="color:#A0A0A0;font-size:13px;line-height:20px;margin:16px 0 0">This code expires in 10 minutes.<br>If you did not ask for it, you can ignore this email.</p>
-</div></div>`,
+    html: brandedLayout({
+      banner: 'login-code.png',
+      title: 'Your login code',
+      message: 'Enter this one-time code to securely sign in to your Perpeye account. Never share it with anyone.',
+      boxLabel: 'ONE-TIME CODE',
+      boxValue: code,
+      boxNote: 'Do not share this code.',
+      isCode: true,
+    }),
   }),
   // Payment confirmed, the account is issued by our team
   paymentReceived: (planName: string) => ({

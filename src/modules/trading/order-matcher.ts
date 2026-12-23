@@ -1,6 +1,6 @@
 import { env, staleMarkMs } from '../../config/env';
 import { logger } from '../../config/logger';
-import { prisma } from '../../config/prisma';
+import { prisma, txLimits } from '../../config/prisma';
 import { toD } from '../../utils/decimal';
 import { priceFeed } from '../markets/price-feed';
 import { evaluateAccount } from '../risk/risk.service';
@@ -188,7 +188,7 @@ export async function sweepSymbol(symbol: string): Promise<number> {
     if (!ready) continue;
 
     try {
-      const outcome = await prisma.$transaction((tx) => processWorkingOrder(tx, o.id, { afterGap, allocator }), { timeout: 10_000, maxWait: 5_000 });
+      const outcome = await prisma.$transaction((tx) => processWorkingOrder(tx, o.id, { afterGap, allocator }), txLimits({ timeout: 10_000, maxWait: 5_000 }));
       processed++;
       if (outcome.filled.gt(0)) touched.add(o.accountId);
     } catch (err) {

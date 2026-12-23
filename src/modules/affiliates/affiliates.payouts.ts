@@ -1,6 +1,6 @@
 import type { AffiliatePayout, AffiliatePayoutStatus, Prisma } from '@prisma/client';
 import { EXPLORER_TX_URL } from '../../config/constants';
-import { prisma } from '../../config/prisma';
+import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { toD, ZERO } from '../../utils/decimal';
 import { emailTemplates, sendEmail } from '../../services/email.service';
@@ -142,7 +142,7 @@ export async function requestWithdrawal(userId: string) {
       await audit({ actorId: userId, action: 'affiliate.payout_requested', entity: 'AffiliatePayout', entityId: created.id, metadata: { amount: total.toFixed(), commissions: rows.length, wallet: shorten(profile.payoutWallet) } }, tx);
       return created;
     },
-    { timeout: 15_000 },
+    txLimits({ timeout: 15_000 }),
   );
 
   return { payout: view(payout), summary: await getPayoutSummary(userId) };

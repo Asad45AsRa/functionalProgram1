@@ -1,7 +1,7 @@
 import type { OrderSide, PositionMode, PositionSide } from '@prisma/client';
 import { withEffectiveSize } from './effective-size';
 import { logger } from '../../config/logger';
-import { prisma, type Tx } from '../../config/prisma';
+import { prisma, type Tx, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { Decimal, toD } from '../../utils/decimal';
 import { recordHedgeAttempt } from '../risk/abuse.service';
@@ -65,7 +65,7 @@ async function runOrder(userId: string, params: OrderParams, options: PlaceOrder
         await assertOrderSafety(tx, params, { guardDuplicates: !!options.guardDuplicates });
         return submitOrder(tx, params);
       },
-      { timeout: 10_000, maxWait: 5_000 },
+      txLimits({ timeout: 10_000, maxWait: 5_000 }),
     );
   } catch (err) {
     // A blocked hedge between the trader's own accounts is kept as a flag for staff review (written outside the rolled back transaction)
@@ -264,7 +264,7 @@ export async function setPositionMode(userId: string, accountId: string, mode: P
 export async function listMyAccounts(userId: string) {
   return prisma.tradingAccount.findMany({
     where: { userId },
-    include: { plan: { select: { name: true } } },
+    include: { plan: { select: { name: true, productKey: true } } },
     orderBy: { createdAt: 'desc' },
   });
 }
@@ -452,7 +452,7 @@ const PAYOUT_NOTICES: Record<string, string> = {
 };
 
 export async function listMyNotifications(userId: string, limit = 30) {
-  const accounts = await prisma.tradingAccount.findMany({ where: { userId }, include: { plan: { select: { name: true } } }, orderBy: { createdAt: 'desc' } });
+  const accounts = await prisma.tradingAccount.findMany({ where: { userId }, include: { plan: { select: { name: true, productKey: true } } }, orderBy: { createdAt: 'desc' } });
   const ids = accounts.map((a) => a.id);
   const name = (id: string) => `Account #PE-${id.slice(-4).toUpperCase()}`;
   const [events, payouts] = await Promise.all([
@@ -464,9 +464,9 @@ export async function listMyNotifications(userId: string, limit = 30) {
     ...accounts.map((a) => ({
       id: `account:${a.id}`,
       kind: 'account',
-      title: `${name(a.id)} is ready`,
+      title: a.plan.productKey === 'DEMO' ? `Demo #PE-${a.id.slice(-4).toUpperCase()} is ready` : `${name(a.id)} is ready`,
       // "$100K Challenge" plans already say "Challenge"; product plans (Elite, Breeze, ...) get the kind added
-      body: `${usd(a.startingBalance.toString())} ${a.plan.name}${/challenge$/i.test(a.plan.name) ? '' : a.stage === 'FUNDED' ? ' funded account' : ' challenge'} is active.`,
+      body: a.plan.productKey === 'DEMO' ? `Your free ${usd(a.startingBalance.toString())} demo account is active (virtual money).` : `${usd(a.startingBalance.toString())} ${a.plan.name}${/challenge$/i.test(a.plan.name) ? '' : a.stage === 'FUNDED' ? ' funded account' : ' challenge'} is active.`,
       href: '/dashboard/accounts',
       time: a.createdAt.toISOString(),
     })),
@@ -502,8 +502,8 @@ export async function getLeaderboard(userId: string, days = 15, limit = 50) {
            COUNT(*) FILTER (WHERE f."realizedPnl" < 0) AS losses,
            SUM(f.price * f.size)::text AS volume,
            COUNT(*) FILTER (WHERE f."realizedPnl" <> 0) AS trades
-    FROM "Fill" f JOIN "TradingAccount" a ON a.id = f."accountId"
-    WHERE f."createdAt" >= ${from}
+    FROM "Fill" f JOIN "TradingAccount" a ON a.id = f."accountId" JOIN "Plan" p ON p.id = a."planId"
+    WHERE f."createdAt" >= ${from} AND p."productKey" IS DISTINCT FROM 'DEMO'
     GROUP BY a."userId"`;
   const users = await prisma.user.findMany({
     where: { id: { in: rows.map((r) => r.userId) } },

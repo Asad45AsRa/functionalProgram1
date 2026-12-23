@@ -1,6 +1,6 @@
 import { Prisma, type Payout } from '@prisma/client';
 import { EXPLORER_TX_URL } from '../../config/constants';
-import { prisma } from '../../config/prisma';
+import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { sha256 } from '../../utils/crypto';
 import { Decimal, toD, ZERO } from '../../utils/decimal';
@@ -146,7 +146,7 @@ export async function requestPayout(
       await recordAccountEvent(tx, account.id, 'PAYOUT', { payoutId: created.id, status: 'REQUESTED', gross: gross.toFixed(6), traderShare: input.amount.toFixed(6) });
       return created;
     },
-    { timeout: 15_000 },
+    txLimits({ timeout: 15_000 }),
   );
   // The reservation moved the balance: verify the risk state before trading resumes
   await evaluateAccount(input.accountId).catch(() => undefined);

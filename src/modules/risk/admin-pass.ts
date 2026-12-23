@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { prisma } from '../../config/prisma';
+import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { audit } from '../audit/audit.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
@@ -28,6 +28,7 @@ export async function adminPassChallenge(accountId: string, actorId: string, rea
       const account = await tx.tradingAccount.findUnique({ where: { id: accountId }, include: { plan: true } });
       if (!account) throw ApiError.notFound('Account not found.');
       if (account.stage !== 'CHALLENGE') throw ApiError.conflict('Only a challenge account can be moved to the funded stage.');
+      if (account.plan.productKey === 'DEMO') throw ApiError.conflict('A demo account is never moved to the funded stage.');
 
       // A repeated call returns the funded account that already exists (one stage transition only)
       const existing = await tx.tradingAccount.findFirst({ where: { sourceAccountId: accountId, stage: 'FUNDED' }, select: { id: true } });
@@ -73,7 +74,7 @@ export async function adminPassChallenge(accountId: string, actorId: string, rea
       await audit({ actorId, action: 'risk.challenge_passed_manual', entity: 'TradingAccount', entityId: accountId, metadata: details }, tx);
       return funded.id;
     },
-    { timeout: 15_000 },
+    txLimits({ timeout: 15_000 }),
   );
 
   tradingEvents.accountChanged(accountId, 'risk');

@@ -45,7 +45,7 @@ export const hasSessionCookie = (req: FastifyRequest) =>
 export async function startSession(req: FastifyRequest, reply: FastifyReply, user: User, app: App, mfaVerified: boolean) {
   const refresh = generateToken(48);
   const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * DAY_MS);
-  await prisma.refreshToken.create({
+  const row = await prisma.refreshToken.create({
     data: {
       userId: user.id,
       tokenHash: refresh.hash,
@@ -55,11 +55,16 @@ export async function startSession(req: FastifyRequest, reply: FastifyReply, use
       ip: req.ip,
     },
   });
-  setCookies(reply, app, signAccessToken({ sub: user.id, role: user.role, mfa: mfaVerified }), refresh.raw, expiresAt);
+  setCookies(reply, app, accessFor({ sub: user.id, role: user.role, mfa: mfaVerified, sid: row.id }, expiresAt), refresh.raw, expiresAt);
 }
 
+// The access token lives as long as its session (REFRESH_TOKEN_TTL_DAYS, 30 days from sign-in), so a signed-in browser
+// is not bounced to a refresh every few minutes. Sign-out of one device is still immediate: the token carries its session id.
+const accessFor = (payload: Parameters<typeof signAccessToken>[0], sessionExpires: Date) =>
+  signAccessToken(payload, Math.max(1, Math.floor((sessionExpires.getTime() - Date.now()) / 1000)));
+
 function setCookies(reply: FastifyReply, app: App, access: string, refresh: string, refreshExpires: Date) {
-  reply.setCookie(NAMES[app].access, access, { ...baseCookie(), maxAge: 60 * 60 * 24 }); // JWT expiry is the real limit
+  reply.setCookie(NAMES[app].access, access, { ...baseCookie(), expires: refreshExpires });
   reply.setCookie(NAMES[app].refresh, refresh, { ...baseCookie(), expires: refreshExpires });
 }
 
@@ -92,7 +97,7 @@ export async function refreshFromCookie(req: FastifyRequest, reply: FastifyReply
   }
 
   const next = generateToken(48);
-  await prisma.$transaction([
+  const [, created] = await prisma.$transaction([
     prisma.refreshToken.update({ where: { id: record.id }, data: { revokedAt: now } }),
     prisma.refreshToken.create({
       data: {
@@ -109,7 +114,7 @@ export async function refreshFromCookie(req: FastifyRequest, reply: FastifyReply
   setCookies(
     reply,
     app,
-    signAccessToken({ sub: record.user.id, role: record.user.role, mfa: record.mfaVerified }),
+    accessFor({ sub: record.user.id, role: record.user.role, mfa: record.mfaVerified, sid: created.id }, record.expiresAt),
     next.raw,
     record.expiresAt,
   );

@@ -2,7 +2,7 @@ import { recordJobRun, registerJob } from './job-registry';
 import cron from 'node-cron';
 import { env, fundingEnabled } from '../config/env';
 import { logger } from '../config/logger';
-import { prisma, type Tx } from '../config/prisma';
+import { prisma, type Tx, txLimits } from '../config/prisma';
 import { toD, ZERO } from '../utils/decimal';
 import { audit } from '../modules/audit/audit.service';
 import { syncPurchaseWithPlisio } from '../modules/payments/payments.service';
@@ -35,7 +35,7 @@ async function withJobLock<T>(name: string, fn: () => Promise<T>, timeoutMs = 12
       if (!rows[0]?.locked) return null;
       return fn();
     },
-    { timeout: timeoutMs, maxWait: 5_000 },
+    txLimits({ timeout: timeoutMs, maxWait: 5_000 }),
   );
 }
 
@@ -70,7 +70,7 @@ async function reconcileLedger(): Promise<number> {
       const rows = await tx.tradingAccount.findMany({ select: { id: true, balance: true } });
       return { accounts: rows, sumByAccount: new Map(sums.map((s) => [s.accountId, toD(s._sum.amount ?? 0)])) };
     },
-    { isolationLevel: 'RepeatableRead', timeout: 60_000, maxWait: 5_000 },
+    txLimits({ isolationLevel: 'RepeatableRead', timeout: 60_000, maxWait: 5_000 }),
   );
 
   let mismatches = 0;

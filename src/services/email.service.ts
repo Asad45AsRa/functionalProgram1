@@ -91,13 +91,10 @@ interface BrandedEmail {
 const brandedLayout = (mail: BrandedEmail): string => {
   const valueStyle = mail.isCode ? 'font-size:34px;line-height:44px;letter-spacing:10px;padding-left:10px' : 'font-size:18px;line-height:26px';
   const appUrl = env.FRONTEND_URL.replace(/\/$/, '');
-  return `<div style="background:#000000;padding:24px 12px;font-family:Arial,Helvetica,sans-serif">
-<div style="max-width:560px;margin:0 auto;background:#0F0F0F;border:1px solid #2E2E2E;border-radius:16px;padding:24px;text-align:center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-bottom:1px solid #2E2E2E"><tr>
-<td align="left" style="padding-bottom:16px;color:#C9B27A;font-size:18px;font-weight:700">PERPEYE</td>
-<td align="right" style="padding-bottom:16px;color:#8A8A8A;font-size:12px">perpeye.xyz</td>
-</tr></table>
-<img src="${BANNER_BASE_URL}/${mail.banner}" alt="${mail.title}" width="510" style="display:block;width:100%;height:auto;border:0;margin:24px 0 0">
+  return `<div style="max-width:560px;margin:0 auto;background:#0F0F0F;text-align:center;font-family:Arial,Helvetica,sans-serif">
+<div style="padding:16px 24px;text-align:right;color:#8A8A8A;font-size:12px">perpeye.xyz</div>
+<img src="${BANNER_BASE_URL}/${mail.banner}" alt="${mail.title}" width="560" style="display:block;width:100%;height:auto;border:0">
+<div style="padding:0 24px 24px">
 <h1 style="color:#FFFFFF;font-size:24px;line-height:32px;margin:24px 0 12px">${mail.title}</h1>
 <p style="color:#A0A0A0;font-size:14px;line-height:22px;margin:0 0 24px">${mail.message}</p>
 <div style="background:#141414;border:1px solid #2E2E2E;border-radius:12px;padding:18px 12px;margin:0 0 20px">
@@ -199,4 +196,4 @@ All working orders were cancelled, all open positions were closed at the server 
 //services and structures
 
 
-//services and structures 
+//services and structures

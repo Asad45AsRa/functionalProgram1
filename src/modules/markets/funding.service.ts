@@ -292,6 +292,8 @@ async function positionAtBoundary(p: { accountId: string; marketId: string; side
   }
   // The replay must reproduce the stored position exactly, otherwise the history is incomplete
   if (!qty.eq(toD(p.size as never))) return 'UNRESOLVED';
+  // Flat at the boundary (e.g. first opened after it): no funding row, so its epoch at the boundary is irrelevant
+  if (qtyAtBoundary.isZero()) return 'FLAT';
   const epoch = p.epoch - opensAfterBoundary;
   if (epoch < 1) return 'UNRESOLVED';
   return qtyAtBoundary.gt(0) ? { size: qtyAtBoundary, epoch } : 'FLAT';

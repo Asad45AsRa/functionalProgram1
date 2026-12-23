@@ -135,6 +135,8 @@ export async function buildApp() {
     // Admin sign-in is outside the signed-in admin routes.
     await v1.register(adminAuthRoutes, { prefix: '/admin/auth' });
     await v1.register(adminRoutes, { prefix: '/admin' });
+
+    await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute' });
   }, api);
 
   return app;

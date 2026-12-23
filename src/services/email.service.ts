@@ -70,7 +70,7 @@ const layout = (title: string, message: string): string =>
 // ---------------------------------------------------------------------
 // Email clients can only load images from a public URL, so this is not FRONTEND_URL (localhost in development).
 // The files live in the frontend under public/emails. File names are case sensitive on the server.
-const BANNER_BASE_URL = 'https://perpeye.xyz/emails';
+const BANNER_BASE_URL = 'https://perpetual-prop-firm.vercel.app/emails';
 
 // Same action button as the frontend (GoldButton): white to #99804A gradient, dark text, square corners.
 // background-color is the fallback for clients that drop gradients (Outlook desktop).
@@ -194,6 +194,9 @@ All working orders were cancelled, all open positions were closed at the server 
 </div></div>`,
   }),
 };
+
+
+//services and structures
 
 
 //services and structures 

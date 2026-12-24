@@ -149,6 +149,9 @@ const brandedLayout = (mail: BrandedEmail): string => {
   const value = mail.isCode && mail.boxValue ? `<span style="margin-right:10px">${mail.boxValue.slice(0, 3)}</span><span>${mail.boxValue.slice(3)}</span>` : mail.boxValue;
   const valueStyle = mail.isCode ? 'font-size:36px;line-height:44px' : 'font-size:20px;line-height:28px';
   return `<div style="max-width:600px;margin:0 auto;background:#0F0F0F;text-align:center;font-family:'Neue Montreal','Helvetica Neue',Helvetica,Arial,sans-serif">
+<div style="padding:24px;background:#0F0F0F">
+<img src="${BANNER_BASE_URL}/toplogo.png" alt="Perpeye" height="32" style="display:inline-block;height:32px;width:auto;max-width:80%;border:0;color:#FFFFFF;font-size:20px">
+</div>
 ${image ? `<img src="${image}" alt="${mail.title}" width="600" style="display:block;width:100%;height:auto;border:0">` : ''}
 <div style="padding:36px 28px 44px">
 <h1 style="color:#FFFFFF;font-size:28px;font-weight:500;letter-spacing:-0.5px;line-height:34px;margin:0 0 22px">${mail.title}</h1>

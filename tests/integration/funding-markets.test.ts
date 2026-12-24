@@ -77,6 +77,15 @@ describe('funding', () => {
     expect(await captureFundingBoundary(HOUR)).toBe(0);
   });
 
+  it('a late capture treats a position first opened after the boundary as flat, not unresolved', async () => {
+    await buy('1');
+    const past = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000); // an hour before the fill
+    expect(await captureFundingBoundary(past)).toBe(0);
+    const b = await prisma.fundingBoundary.findUniqueOrThrow({ where: { hourStart: past } });
+    expect(b.captureComplete).toBe(true);
+    expect(b.unresolved).toBe(0);
+  });
+
   it('never invents a zero rate: the payment stays pending until the rate is published', async () => {
     await buy('1');
     await captureFundingBoundary(HOUR);

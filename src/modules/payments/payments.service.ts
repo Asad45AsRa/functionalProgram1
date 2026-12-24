@@ -57,7 +57,7 @@ async function fundedCapitalOf(db: Tx | typeof prisma, userId: string) {
 }
 
 function fundedCapError(current: string, requested: number) {
-  return ApiError.unprocessable('FUNDED_CAPITAL_CAP', `Instant accounts are limited to $${INSTANT_FUNDED_CAP.toLocaleString('en-US')} of active funded capital in total`, {
+  return ApiError.unprocessable('FUNDED_CAPITAL_CAP', `Funded accounts are limited to $${INSTANT_FUNDED_CAP.toLocaleString('en-US')} in total per trader`, {
     cap: INSTANT_FUNDED_CAP,
     current,
     requested,

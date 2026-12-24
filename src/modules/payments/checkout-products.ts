@@ -23,8 +23,8 @@ export const PAYMENT_MAX = 1500;
 export const FEE_STEP = 1;
 // No account may start above this size, whatever the fee and multiplier (CHK-01)
 export const MAX_ACCOUNT_SIZE = 200_000;
-// Instant accounts: at most this much active funded capital per trader (existing funded accounts included)
-export const INSTANT_FUNDED_CAP = 500_000;
+// At most this much active funded capital per trader across all funded accounts; checked when an Instant account is bought
+export const INSTANT_FUNDED_CAP = 300_000;
 
 export type ProductKey = 'ELITE' | 'BREEZE' | 'INSTANT' | 'CUSTOM';
 export const PRODUCT_KEYS: ProductKey[] = ['ELITE', 'BREEZE', 'INSTANT', 'CUSTOM'];

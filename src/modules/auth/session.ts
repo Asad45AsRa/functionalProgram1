@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { User } from '@prisma/client';
+import type { Prisma, User } from '@prisma/client';
 import { env, isProd } from '../../config/env';
 import { prisma } from '../../config/prisma';
 import { generateToken, sha256 } from '../../utils/crypto';
@@ -45,15 +45,17 @@ export const hasSessionCookie = (req: FastifyRequest) =>
 export async function startSession(req: FastifyRequest, reply: FastifyReply, user: User, app: App, mfaVerified: boolean) {
   const refresh = generateToken(48);
   const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * DAY_MS);
-  const row = await prisma.refreshToken.create({
-    data: {
-      userId: user.id,
-      tokenHash: refresh.hash,
-      mfaVerified,
-      expiresAt,
-      userAgent: (req.headers['user-agent'] ?? '').slice(0, 300) || null,
-      ip: req.ip,
-    },
+  const userAgent = (req.headers['user-agent'] ?? '').slice(0, 300) || null;
+  // One session per device: signing in again replaces the old session instead of adding a row to "Active devices".
+  // Same browser = the refresh cookie it still sends. Customer app also: same user agent + IP (cookie lost or cleared).
+  // Admin sessions (mfaVerified) are never replaced by a customer sign-in.
+  const oldRaw = readRefreshCookie(req, app);
+  const sameDevice: Prisma.RefreshTokenWhereInput[] = [];
+  if (oldRaw) sameDevice.push({ tokenHash: sha256(oldRaw) });
+  if (app === 'customer') sameDevice.push({ userAgent, ip: req.ip, mfaVerified: false });
+  const row = await prisma.$transaction(async (tx) => {
+    if (sameDevice.length) await tx.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null, OR: sameDevice }, data: { revokedAt: new Date() } });
+    return tx.refreshToken.create({ data: { userId: user.id, tokenHash: refresh.hash, mfaVerified, expiresAt, userAgent, ip: req.ip } });
   });
   setCookies(reply, app, accessFor({ sub: user.id, role: user.role, mfa: mfaVerified, sid: row.id }, expiresAt), refresh.raw, expiresAt);
 }

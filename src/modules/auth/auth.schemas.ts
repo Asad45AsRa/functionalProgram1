@@ -29,14 +29,8 @@ export const username = z
   .max(20, 'At most 20 characters')
   .regex(/^[A-Za-z0-9_]+$/, 'Only letters, numbers and underscores');
 
-// Step 1 of /signup (portal TRADER) or /affiliates/join (portal AFFILIATE, with platform + handle).
-export const emailStartSchema = z
-  .object({ email, portal, referralCode, platform, handle })
-  .superRefine((v, ctx) => {
-    if (v.portal === 'AFFILIATE' && (!v.platform || !v.handle)) {
-      ctx.addIssue({ code: 'custom', path: ['platform'], message: 'Select your platform and enter your username' });
-    }
-  });
+// Step 1 of /signup (portal TRADER) or /affiliates/join (portal AFFILIATE, platform is optional).
+export const emailStartSchema = z.object({ email, portal, referralCode, platform, handle });
 
 export const emailResendSchema = z.object({ email });
 export const emailVerifySchema = z.object({ email, code });

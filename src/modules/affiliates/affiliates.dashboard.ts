@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { toD, ZERO } from '../../utils/decimal';
 import { getBalances, loadTerms, releaseDueCommissions, syncAchievements } from './affiliates.service';
@@ -25,7 +25,6 @@ import {
 // decimals ("930.00"), percentages as plain numbers (15), dates as ISO strings.
 
 const earned = { status: { not: 'REJECTED' as const } };
-const paidPurchase = { status: 'PAID' as const, amount: { gt: 0 } };
 
 export async function countClicks(userId: string) {
   return prisma.referralClick.count({ where: { affiliateUserId: userId } });
@@ -33,53 +32,83 @@ export async function countClicks(userId: string) {
 
 // ------------------------------- Referrals --------------------------------
 
-export type ReferralFilter = 'all' | 'active' | 'pending';
+export type ReferralFilter = 'all' | 'active' | 'pending' | 'inactive';
 
-/** "Active" = the referred user bought a paid challenge. "Pending" = signed up, nothing bought yet. */
+/** A referral stays "Active" for this long after buying a challenge or after the latest trade. */
+const ACTIVE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
+
+// A bought challenge: a paid purchase, or a free-checkout one ($0 but with a product snapshot). Demo / test accounts have neither.
+const challengePurchase: Prisma.PurchaseWhereInput = {
+  status: 'PAID',
+  OR: [{ amount: { gt: 0 } }, { productSnapshot: { not: Prisma.DbNull } }],
+};
+
+/**
+ * "Pending" = signed up, nothing bought yet.
+ * "Active" = bought a challenge, and bought or traded within the last 2 days.
+ * "Inactive" = bought a challenge, but no purchase and no trade within the last 2 days.
+ */
 export async function listReferrals(userId: string, opts: { status: ReferralFilter; page: number; pageSize: number }) {
+  const since = new Date(Date.now() - ACTIVE_WINDOW_MS);
   const base: Prisma.UserWhereInput = { referredById: userId, deletedAt: null };
+  const bought: Prisma.UserWhereInput = { purchases: { some: challengePurchase } };
+  const recentActivity: Prisma.UserWhereInput = {
+    OR: [
+      { purchases: { some: { AND: [challengePurchase, { paidAt: { gte: since } }] } } },
+      // Funded accounts have no purchase of their own; demo / test accounts are not counted
+      { accounts: { some: { OR: [{ purchaseId: null }, { purchase: challengePurchase }], fills: { some: { createdAt: { gte: since } } } } } },
+    ],
+  };
+  const activeWhere: Prisma.UserWhereInput = { AND: [base, bought, recentActivity] };
+  const inactiveWhere: Prisma.UserWhereInput = { AND: [base, bought, { NOT: recentActivity }] };
   const where: Prisma.UserWhereInput =
     opts.status === 'active'
-      ? { ...base, purchases: { some: paidPurchase } }
-      : opts.status === 'pending'
-        ? { ...base, purchases: { none: paidPurchase } }
-        : base;
+      ? activeWhere
+      : opts.status === 'inactive'
+        ? inactiveWhere
+        : opts.status === 'pending'
+          ? { ...base, purchases: { none: challengePurchase } }
+          : base;
 
-  const [rows, total, all, active] = await Promise.all([
+  const [rows, total, all, active, inactive] = await Promise.all([
     prisma.user.findMany({
       where,
-      select: { id: true, username: true, createdAt: true },
+      select: { id: true, username: true, avatar: true, createdAt: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       skip: (opts.page - 1) * opts.pageSize,
       take: opts.pageSize,
     }),
     prisma.user.count({ where }),
     prisma.user.count({ where: base }),
-    prisma.user.count({ where: { ...base, purchases: { some: paidPurchase } } }),
+    prisma.user.count({ where: activeWhere }),
+    prisma.user.count({ where: inactiveWhere }),
   ]);
 
   const ids = rows.map((r) => r.id);
-  const [commissions, purchases] = ids.length
+  const [commissions, purchases, activeRows] = ids.length
     ? await Promise.all([
         prisma.commission.groupBy({ by: ['referredUserId'], where: { affiliateUserId: userId, ...earned, referredUserId: { in: ids } }, _sum: { amount: true } }),
-        prisma.purchase.groupBy({ by: ['userId'], where: { ...paidPurchase, userId: { in: ids } }, _count: true }),
+        prisma.purchase.groupBy({ by: ['userId'], where: { ...challengePurchase, userId: { in: ids } }, _count: true }),
+        prisma.user.findMany({ where: { AND: [{ id: { in: ids } }, recentActivity] }, select: { id: true } }),
       ])
-    : [[], []];
+    : [[], [], []];
   const commissionOf = new Map(commissions.map((c) => [c.referredUserId, c._sum.amount]));
   const hasPurchase = new Set(purchases.map((p) => p.userId));
+  const isActive = new Set(activeRows.map((u) => u.id));
 
   return {
     items: rows.map((r) => ({
       id: r.id,
       user: displayRef(r),
+      avatar: r.avatar,
       date: r.createdAt.toISOString(),
-      status: hasPurchase.has(r.id) ? ('Active' as const) : ('Pending' as const),
+      status: !hasPurchase.has(r.id) ? ('Pending' as const) : isActive.has(r.id) ? ('Active' as const) : ('Inactive' as const),
       commission: money(commissionOf.get(r.id)),
     })),
     total,
     page: opts.page,
     pageSize: opts.pageSize,
-    counts: { all, active, pending: all - active },
+    counts: { all, active, inactive, pending: all - active - inactive },
   };
 }
 

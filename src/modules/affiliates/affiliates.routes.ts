@@ -63,7 +63,7 @@ export async function affiliateRoutes(app: FastifyInstance) {
   app.get('/referrals', affiliate, async (req) => {
     const q = parse(z.object({ status: z.string().optional() }).merge(paging), req.query);
     const s = (q.status ?? 'all').toLowerCase();
-    return listReferrals(req.user!.id, { status: s === 'active' || s === 'pending' ? s : 'all', page: q.page, pageSize: q.pageSize });
+    return listReferrals(req.user!.id, { status: s === 'active' || s === 'pending' || s === 'inactive' ? s : 'all', page: q.page, pageSize: q.pageSize });
   });
   app.get('/referral-link', affiliate, async (req) => perks.getReferralLink(req.user!.id));
   app.get('/referral-link/availability', affiliate, async (req) =>

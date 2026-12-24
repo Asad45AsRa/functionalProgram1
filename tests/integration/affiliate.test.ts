@@ -190,7 +190,7 @@ run('affiliate program', () => {
     const refs = await listReferrals(aff.id, { status: 'active', page: 1, pageSize: 10 });
     expect(refs.total).toBe(1);
     expect(refs.items[0]).toMatchObject({ status: 'Active', commission: '25.00' });
-    expect(refs.counts).toEqual({ all: 2, active: 1, pending: 1 });
+    expect(refs.counts).toEqual({ all: 2, active: 1, inactive: 0, pending: 1 });
     void b2;
 
     const earnings = await getEarnings(aff.id, '7d');

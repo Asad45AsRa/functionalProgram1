@@ -1,6 +1,6 @@
 import { logger } from '../../config/logger';
 import { prisma } from '../../config/prisma';
-import { emailTemplates, sendEmail } from '../../services/email.service';
+import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
 import { getSetting } from '../settings/settings.service';
 
 // =====================================================================
@@ -39,9 +39,17 @@ export async function notifyRiskOutcomes(accountId: string, outcomes: RiskOutcom
     for (const outcome of relevant) {
       const mail =
         outcome.kind === 'BREACHED'
-          ? emailTemplates.accountBreached(account.plan.name, RULE_LABELS[outcome.breach] ?? 'risk limit', account.stage)
-          : emailTemplates.challengePassed(account.plan.name);
+          ? emailTemplates.accountBreached(account.plan.name, RULE_LABELS[outcome.breach] ?? 'risk limit', account.stage, accountLabel(accountId))
+          : emailTemplates.challengePassed(account.plan.name, `${accountLabel(accountId)} | ${account.plan.name}`);
       await sendEmail({ to: account.user.email, ...mail });
+
+      // A pass also created the funded account: both funded emails follow
+      if (outcome.kind === 'PASSED') {
+        const funded = await prisma.tradingAccount.findUnique({ where: { id: outcome.fundedAccountId }, select: { startingBalance: true } });
+        const detail = `${accountLabel(outcome.fundedAccountId)}${funded ? ` | $${Number(funded.startingBalance).toLocaleString('en-US')}` : ''}`;
+        await sendEmail({ to: account.user.email, ...emailTemplates.fundedQualified(detail) });
+        await sendEmail({ to: account.user.email, ...emailTemplates.fundedReady(detail) });
+      }
     }
   } catch (err) {
     logger.error({ err, accountId }, 'Risk notification failed');

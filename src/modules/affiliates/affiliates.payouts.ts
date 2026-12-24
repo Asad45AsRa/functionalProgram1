@@ -1,5 +1,6 @@
 import type { AffiliatePayout, AffiliatePayoutStatus, Prisma } from '@prisma/client';
 import { EXPLORER_TX_URL } from '../../config/constants';
+import { logger } from '../../config/logger';
 import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { toD, ZERO } from '../../utils/decimal';
@@ -145,6 +146,14 @@ export async function requestWithdrawal(userId: string) {
     txLimits({ timeout: 15_000 }),
   );
 
+  // Best effort: the request is already saved, so a mail problem must not fail it
+  try {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    await sendEmail({ to: user.email, ...emailTemplates.commissionRequested(`$${money(payout.amount)} ${payout.asset} | COM-${payout.id.slice(-4).toUpperCase()}`) });
+  } catch (err) {
+    logger.error({ err, payoutId: payout.id }, 'Withdrawal request email failed');
+  }
+
   return { payout: view(payout), summary: await getPayoutSummary(userId) };
 }
 
@@ -228,7 +237,7 @@ export async function rejectAffiliatePayout(id: string, adminId: string, reason:
     await audit({ actorId: adminId, action: 'affiliate.payout_rejected', entity: 'AffiliatePayout', entityId: id, metadata: { reason, amount: p.amount.toString() } }, tx);
   });
   await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Withdrawal rejected', body: `Your withdrawal of $${money(p.amount)} was rejected: ${reason}`, href: AFFILIATE_HREF.payouts });
-  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('REJECTED', money(p.amount)), type: 'affiliates' });
+  await sendEmail({ to: p.affiliate.email, ...emailTemplates.commissionDeclined(`$${money(p.amount)}`, reason) });
 }
 
 // Paid: the admin sent USDC on BNB Smart Chain outside the system and saves the transaction hash as proof.

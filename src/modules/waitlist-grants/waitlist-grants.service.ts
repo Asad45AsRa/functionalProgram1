@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { emailTemplates, sendEmail } from '../../services/email.service';
 import { prisma } from '../../config/prisma';
 import { logger } from '../../config/logger';
 import { ApiError } from '../../utils/api-error';
@@ -144,6 +145,8 @@ export async function grantBreezeAccount(input: { email: string; grantKey: strin
       metadata: { email, grantKey: input.grantKey, accountId: account.id, size: GIVEAWAY_ACCOUNT_SIZE, product: 'BREEZE', reason: input.reason ?? 'Waitlist winners giveaway' },
     });
     logger.info({ email, accountId: account.id, purchaseId }, 'Waitlist giveaway account granted');
+    // Only when the account is new, so a repeated upload never mails a winner twice
+    await sendEmail({ to: email, ...emailTemplates.giveawayWinner(`$${GIVEAWAY_ACCOUNT_SIZE.toLocaleString('en-US')} Trading Account`) });
   }
   return { status: created ? 'created' : 'already_granted', purchaseId, accountId: account.id, userId: user.id, email };
 }

@@ -25,6 +25,8 @@ export async function createInvoice(input: {
     order_number: input.orderNumber,
     order_name: input.orderName,
     email: input.email,
+    // The checkout stays open for 2 hours, then Plisio reports it as expired and the trader is emailed
+    expire_min: '120',
     // json=true makes Plisio send the callback as JSON
     callback_url: `${env.PUBLIC_API_URL}/api/v1/payments/plisio/callback?json=true`,
     success_callback_url: `${env.FRONTEND_URL}/dashboard`,

@@ -5,6 +5,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Portal, Prisma, User } from '@prisma/client';
 import { env, fixedLoginCode } from '../../config/env';
 import { prisma } from '../../config/prisma';
+import { logger } from '../../config/logger';
 import { ApiError } from '../../utils/api-error';
 import { generateReferralCode } from '../../utils/crypto';
 import { emailTemplates, sendEmail } from '../../services/email.service';
@@ -95,9 +96,30 @@ export async function verifyEmailCode(req: FastifyRequest, reply: FastifyReply, 
   await prisma.loginCode.updateMany({ where: { email: emailAddr, usedAt: null }, data: { usedAt: new Date() } });
 
   const { user, isNewUser } = await signInOrCreate(emailAddr, record.meta as unknown as SignupMeta, {});
+  // Checked before the new session is saved, so it is compared with the earlier sign-ins only
+  const newDevice = isNewUser ? null : await newDeviceOf(user.id, req.headers['user-agent']);
   await startSession(req, reply, user, 'customer', false);
   await audit({ actorId: user.id, action: isNewUser ? 'auth.signup.email' : 'auth.login.email', ip: req.ip });
+  if (newDevice) {
+    const time = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    const portal = (record.meta as unknown as SignupMeta | null)?.portal === 'AFFILIATE' ? 'AFFILIATE' : 'TRADER';
+    void sendEmail({ to: emailAddr, ...emailTemplates.newLogin(`${newDevice} | ${time}`, portal) });
+  }
   return { user: publicUser(user), isNewUser, needsProfile: needsProfile(user) };
+}
+
+// The device label (for example "Windows · Chrome") when this user has signed in before, but never on this kind of device.
+// Null for a known device, and when there is no earlier session to compare with. Never blocks the sign-in.
+async function newDeviceOf(userId: string, userAgent: string | undefined): Promise<string | null> {
+  try {
+    const earlier = await prisma.refreshToken.findMany({ where: { userId }, select: { userAgent: true }, distinct: ['userAgent'] });
+    if (earlier.length === 0) return null;
+    const device = deviceLabel(userAgent ?? null);
+    return earlier.some((s) => deviceLabel(s.userAgent) === device) ? null : device;
+  } catch (err) {
+    logger.warn({ err, userId }, 'New device check failed');
+    return null;
+  }
 }
 
 // ------------------------------ Staff email code ------------------------------
@@ -207,7 +229,7 @@ async function signInOrCreate(emailAddr: string, meta: SignupMeta, extra: { goog
   // Affiliate program: tell the referrer and re-check their level (best effort, never blocks the sign-up)
   if (user.referredById) void onReferralSignup(user.referredById, user.id);
   // Welcome email, first sign-up only (sendEmail never throws)
-  void sendEmail({ to: emailAddr, ...emailTemplates.welcome(meta.portal === 'AFFILIATE' ? 'AFFILIATE' : 'TRADER') });
+  void sendEmail({ to: emailAddr, ...emailTemplates.welcome(meta.portal === 'AFFILIATE' ? 'AFFILIATE' : 'TRADER', user.referralCode) });
   return { user, isNewUser: true };
 }
 

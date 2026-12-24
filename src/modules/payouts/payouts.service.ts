@@ -1,5 +1,6 @@
 import { Prisma, type Payout } from '@prisma/client';
 import { EXPLORER_TX_URL } from '../../config/constants';
+import { logger } from '../../config/logger';
 import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { sha256 } from '../../utils/crypto';
@@ -32,6 +33,29 @@ export async function getPayoutEligibility(userId: string, accountId: string) {
 }
 
 const FIRM_LOCK_ORDER = (userId: string) => Prisma.sql`SELECT id FROM "TradingAccount" WHERE "userId" = ${userId}::uuid ORDER BY id FOR UPDATE`;
+
+// Turn on once traders can download payout certificates from the dashboard: the two emails say that they can.
+const PAYOUT_CERTIFICATE_EMAILS: boolean = false;
+
+// Best effort emails: the payout is already saved, so a mail problem must not fail the request
+async function sendPayoutRequestedEmail(userId: string, payoutId: string, input: { amount: Decimal; asset: string }) {
+  try {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    await sendEmail({ to: user.email, ...emailTemplates.payoutRequested(`$${input.amount.toFixed(2)} ${input.asset} | PAY-${payoutId.slice(-4).toUpperCase()}`) });
+  } catch (err) {
+    logger.error({ err, payoutId }, 'Payout request email failed');
+  }
+}
+
+async function sendPayoutCertificateEmails(userId: string, to: string, detail: string) {
+  try {
+    await sendEmail({ to, ...emailTemplates.payoutCertificate(`${detail} | ${new Date().toISOString().slice(0, 10)}`) });
+    const total = await prisma.payout.aggregate({ where: { userId, status: 'CONFIRMED' }, _sum: { amount: true } });
+    await sendEmail({ to, ...emailTemplates.totalPayoutCertificate(`$${toD(total._sum.amount ?? 0).toFixed(2)}`) });
+  } catch (err) {
+    logger.error({ err, userId }, 'Payout certificate email failed');
+  }
+}
 
 // Payout request (Risk V5.1 RE-20 / RE-21, Calculation V5.1 CE-13). In ONE transaction under the trader's account row locks:
 //   funded and ACTIVE, all positions flat, funding settled, no pending request, 24 h account cooldown after a completed payout,
@@ -150,6 +174,7 @@ export async function requestPayout(
   );
   // The reservation moved the balance: verify the risk state before trading resumes
   await evaluateAccount(input.accountId).catch(() => undefined);
+  await sendPayoutRequestedEmail(userId, payout.id, input);
   return payout;
 }
 
@@ -245,7 +270,7 @@ export async function rejectPayout(id: string, adminId: string, reason: string) 
     await audit({ actorId: adminId, action: 'payout.rejected', entity: 'Payout', entityId: id, metadata: { reason } }, tx);
   });
   await evaluateAccount(payout.accountId).catch(() => undefined);
-  await sendEmail({ to: payout.user.email, ...emailTemplates.payoutUpdate('REJECTED', payout.amount.toString()) });
+  await sendEmail({ to: payout.user.email, ...emailTemplates.payoutUpdate('REJECTED', payout.amount.toString(), reason) });
 }
 
 // The real crypto transfer is done outside (manual / Plisio payout / wallet).
@@ -286,4 +311,5 @@ export async function confirmPayout(id: string, adminId: string) {
     await audit({ actorId: adminId, action: 'payout.confirmed', entity: 'Payout', entityId: id, metadata: chain ? { ...chain } : undefined }, tx);
   });
   await sendEmail({ to: payout.user.email, ...emailTemplates.payoutUpdate('CONFIRMED', payout.amount.toString()) });
+  if (PAYOUT_CERTIFICATE_EMAILS) await sendPayoutCertificateEmails(payout.userId, payout.user.email, `$${toD(payout.amount).toFixed(2)} ${payout.asset}`);
 }

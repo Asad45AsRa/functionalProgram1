@@ -19,6 +19,7 @@ export const JOB_SCHEDULES: Record<string, string> = {
   'ledger-reconciliation': 'Every hour at :15',
   'daily-report': 'Every day 00:30 UTC',
   'token-cleanup': 'Every day 03:00 UTC',
+  'announcement-emails': 'Every minute',
 };
 
 const runners = new Map<string, () => Promise<void>>();

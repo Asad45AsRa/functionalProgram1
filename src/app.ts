@@ -14,6 +14,7 @@ import { errorHandler } from './middleware/error-handler';
 import { ApiError } from './utils/api-error';
 import { adminAuthRoutes } from './modules/admin/admin.auth.routes';
 import { adminRoutes } from './modules/admin/admin.routes';
+import { emailBannerRoutes } from './modules/admin/console/email-banner.routes';
 import { affiliateRoutes } from './modules/affiliates/affiliates.routes';
 import { authRoutes } from './modules/auth/auth.routes';
 import { hasSessionCookie } from './modules/auth/session';
@@ -131,12 +132,12 @@ export async function buildApp() {
     await v1.register(payoutRoutes, { prefix: '/payouts' });
     await v1.register(affiliateRoutes, { prefix: '/affiliates' });
     await v1.register(contentRoutes, { prefix: '/content' });
+    // Uploaded announcement banners (public, shown inside emails)
+    await v1.register(emailBannerRoutes, { prefix: '/email-banners' });
     await v1.register(statsRoutes, { prefix: '/stats' });
     // Admin sign-in is outside the signed-in admin routes.
     await v1.register(adminAuthRoutes, { prefix: '/admin/auth' });
     await v1.register(adminRoutes, { prefix: '/admin' });
-
-    await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute' });
   }, api);
 
   return app;

@@ -6,6 +6,7 @@ import { getHealth } from '../../health/health.service';
 import { syncPurchaseWithPlisio } from '../../payments/payments.service';
 import { priceFeed } from '../../markets/price-feed';
 import { loadSections } from './console.settings';
+import { dispatchAnnouncementEmails, prepareAnnouncement, sendAnnouncementTest } from './announcement-email';
 import { must, needReason, store, storeResource, type ResourceDef, type Row } from './console.core';
 
 // =====================================================================
@@ -53,15 +54,39 @@ export async function replyToTicket(ticketId: string, body: Row, actorEmail: str
 
 // ------------------------------ Announcements ----------------------------
 
-export const announcements: ResourceDef = storeResource('announcements', {
+const announcementStore = storeResource('announcements', {
   page: 'announcements',
   prefix: 'ANN',
-  defaults: { status: 'draft', reads: 0, type: 'info', audience: 'All Traders', scheduledAt: '', expiresAt: '', publishedAt: '' },
+  defaults: { status: 'draft', reads: 0, type: 'info', audience: 'All Traders', scheduledAt: '', expiresAt: '', publishedAt: '', emailTopic: 'No email', sender: 'noreply@perpeye.xyz', emailStatus: '' },
+  beforeSave: (row, _a, isNew) => prepareAnnouncement(row, isNew),
   actions: {
-    publish: { run: async (a) => void (await store.update('announcements', String(a.id), { status: 'published', publishedAt: new Date().toISOString() })) },
+    publish: { run: async (a) => {
+      await store.update('announcements', String(a.id), { status: 'published', publishedAt: new Date().toISOString() });
+      await dispatchAnnouncementEmails();
+    } },
     unpublish: { run: async (a) => void (await store.update('announcements', String(a.id), { status: 'draft' })) },
+    'test-email': { run: async (a, b) => {
+      const to = String(b.to ?? '').trim();
+      must(/^\S+@\S+\.\S+$/.test(to), 'Enter a valid email address.', 400);
+      await sendAnnouncementTest(a, to);
+    } },
   },
 });
+
+// Creating or editing an announcement as "published" sends its email too
+export const announcements: ResourceDef = {
+  ...announcementStore,
+  create: async (body, actor) => {
+    const row = await announcementStore.create!(body, actor);
+    await dispatchAnnouncementEmails();
+    return row;
+  },
+  patch: async (id, body, actor) => {
+    const row = await announcementStore.patch!(id, body, actor);
+    await dispatchAnnouncementEmails();
+    return row;
+  },
+};
 
 // ------------------------------ Email templates and log ----------------------------
 

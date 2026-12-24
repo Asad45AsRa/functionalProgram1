@@ -4,7 +4,7 @@ import { prisma } from '../../config/prisma';
 import { logger } from '../../config/logger';
 import { ApiError } from '../../utils/api-error';
 import { toD } from '../../utils/decimal';
-import { emailTemplates, sendEmail } from '../../services/email.service';
+import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
 import { audit } from '../audit/audit.service';
 import { createCommissionForPurchase } from '../affiliates/affiliates.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
@@ -148,6 +148,30 @@ export async function createCheckout(userId: string, planId: string) {
   return { purchaseId: purchase.id, invoiceUrl: invoice.invoiceUrl };
 }
 
+const orderLabel = (purchaseId: string) => `PE-ORD-${purchaseId.slice(-4).toUpperCase()}`;
+
+// "Your account is ready": Instant (directly funded) accounts and challenge accounts have their own email.
+// Best effort: the account already exists, so a mail problem must not fail the activation.
+async function sendAccountReadyEmail(to: string, purchaseId: string, planName: string) {
+  try {
+    const account = await prisma.tradingAccount.findUnique({ where: { purchaseId }, select: { id: true, stage: true, startingBalance: true } });
+    const detail = account ? `${accountLabel(account.id)} | $${toD(account.startingBalance).toNumber().toLocaleString('en-US')}` : planName;
+    const mail = account?.stage === 'FUNDED' ? emailTemplates.instantActivated(detail) : emailTemplates.challengeActivated(planName, detail);
+    await sendEmail({ to, ...mail });
+  } catch (err) {
+    logger.error({ err, purchaseId }, 'Account ready email failed');
+  }
+}
+
+async function sendPaymentExpiredEmail(userId: string, purchaseId: string) {
+  try {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    await sendEmail({ to: user.email, ...emailTemplates.paymentExpired(orderLabel(purchaseId)) });
+  } catch (err) {
+    logger.error({ err, purchaseId }, 'Payment expired email failed');
+  }
+}
+
 // Called by the Plisio webhook AND by the stale-payment job.
 // Safe to call many times: one purchase can create only one account.
 export async function syncPurchaseWithPlisio(purchaseId: string) {
@@ -162,7 +186,9 @@ export async function syncPurchaseWithPlisio(purchaseId: string) {
     // The money is in. The trading account is NOT created here: an administrator issues it from Admin > Challenges.
     await receivePayment(purchaseId);
   } else if (status === 'expired') {
-    await prisma.purchase.update({ where: { id: purchaseId }, data: { status: 'EXPIRED' } });
+    // The status changes once, so the email is sent once even when the callback and the stale-payment job run together
+    const changed = await prisma.purchase.updateMany({ where: { id: purchaseId, status: { notIn: ['PAID', 'EXPIRED'] } }, data: { status: 'EXPIRED' } });
+    if (changed.count > 0) await sendPaymentExpiredEmail(purchase.userId, purchaseId);
   } else if (status === 'mismatch') {
     // Wrong amount paid: a human must decide
     await prisma.purchase.update({ where: { id: purchaseId }, data: { status: 'NEEDS_REVIEW' } });
@@ -315,7 +341,7 @@ export async function activatePurchase(purchaseId: string): Promise<Activation> 
 
   if (outcome?.kind === 'created') {
     const user = await prisma.user.findUniqueOrThrow({ where: { id: outcome.userId } });
-    await sendEmail({ to: user.email, ...emailTemplates.challengeActivated(outcome.planName) });
+    await sendAccountReadyEmail(user.email, purchaseId, outcome.planName);
   }
   return outcome;
 }
@@ -331,12 +357,12 @@ export async function receivePayment(purchaseId: string) {
     await tx.purchase.update({ where: { id: purchaseId }, data: { status: 'PAID', paidAt: new Date() } });
     await createCommissionForPurchase(tx, purchaseId);
     await audit({ action: 'payment.received', entity: 'Purchase', entityId: purchaseId, metadata: { awaitingIssuance: true } }, tx);
-    return { userId: purchase.userId, planName: purchase.plan.name };
+    return { userId: purchase.userId, planName: purchase.plan.name, amount: purchase.amount.toString() };
   });
 
   if (outcome) {
     const user = await prisma.user.findUniqueOrThrow({ where: { id: outcome.userId } });
-    await sendEmail({ to: user.email, ...emailTemplates.paymentReceived(outcome.planName) });
+    await sendEmail({ to: user.email, ...emailTemplates.paymentReceived(outcome.planName, `$${toD(outcome.amount).toFixed(2)} | ${orderLabel(purchaseId)}`) });
   }
   return outcome;
 }
@@ -365,7 +391,7 @@ export async function issuePaidPurchase(purchaseId: string, actorId: string, rea
   });
 
   const user = await prisma.user.findUniqueOrThrow({ where: { id: issued.userId } });
-  await sendEmail({ to: user.email, ...emailTemplates.challengeActivated(issued.planName) });
+  await sendAccountReadyEmail(user.email, purchaseId, issued.planName);
   return issued.accountId;
 }
 

@@ -6,6 +6,7 @@ import { prisma, type Tx, txLimits } from '../config/prisma';
 import { toD, ZERO } from '../utils/decimal';
 import { audit } from '../modules/audit/audit.service';
 import { syncPurchaseWithPlisio } from '../modules/payments/payments.service';
+import { dispatchAnnouncementEmails } from '../modules/admin/console/announcement-email';
 import { releaseDueCommissions } from '../modules/affiliates/affiliates.service';
 import { applyPendingFunding, captureFundingBoundary, hourStartOf, replayMissedFundingBoundaries, verifyFundingRecovery } from '../modules/markets/funding.service';
 import { priceFeed } from '../modules/markets/price-feed';
@@ -334,6 +335,8 @@ export function startJobs() {
     cron.schedule('15 * * * *', safe('ledger-reconciliation', async () => void (await reconcileLedger())), utc),
     cron.schedule('30 0 * * *', safe('daily-report', dailyReport), utc),
     cron.schedule('0 3 * * *', safe('token-cleanup', cleanupTokens), utc),
+    // Published announcements whose "Publish on" date has arrived are emailed
+    cron.schedule('* * * * *', safe('announcement-emails', dispatchAnnouncementEmails), utc),
   );
   logger.info('Background jobs started');
 }

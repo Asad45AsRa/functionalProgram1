@@ -1,7 +1,7 @@
 import { prisma } from '../../../config/prisma';
 import { ApiError } from '../../../utils/api-error';
 import { jobRunner, JOB_SCHEDULES } from '../../../jobs/job-registry';
-import { sendEmail } from '../../../services/email.service';
+import { sendEmail, layout } from '../../../services/email.service';
 import { getHealth } from '../../health/health.service';
 import { syncPurchaseWithPlisio } from '../../payments/payments.service';
 import { priceFeed } from '../../markets/price-feed';
@@ -94,7 +94,7 @@ const fillTemplate = (text: string) => text.replace(/\{\{\s*(\w+)\s*\}\}/g, (_m,
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 async function sendAndLog(template: Row, to: string) {
-  await sendEmail({ to, subject: fillTemplate(String(template.subject)), html: `<div style="font-family:Arial,sans-serif;white-space:pre-line">${esc(fillTemplate(String(template.body)))}</div>` });
+  await sendEmail({ to, subject: fillTemplate(String(template.subject)), html: layout(esc(fillTemplate(String(template.subject))), esc(fillTemplate(String(template.body))).replace(/\n/g, '<br>')) });
   // sendEmail never throws (email problems must not break a flow), so a call that returns counts as sent
   await store.create('email-log', 'EL', { template: template.template, to, providerId: '', error: '', sentAt: new Date().toISOString(), status: 'sent' });
 }

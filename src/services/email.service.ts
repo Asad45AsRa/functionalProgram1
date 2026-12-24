@@ -87,15 +87,8 @@ const escapeHtml = (value: string): string =>
 // How an account is shown to the trader everywhere (same as the frontend)
 export const accountLabel = (accountId: string): string => `#PE-${accountId.slice(-4).toUpperCase()}`;
 
-// Shared layout for the welcome emails (same look as the sign-in code email)
-const layout = (title: string, message: string): string =>
-  `<div style="background:#000000;padding:32px 16px;font-family:Arial,Helvetica,sans-serif">
-<div style="max-width:480px;margin:0 auto;background:#0F0F0F;border:1px solid #2E2E2E;border-radius:16px;padding:32px">
-<div style="color:#99804A;font-size:22px;font-weight:700;letter-spacing:1px;text-align:center">Perpeye</div>
-<p style="color:#FFFFFF;font-size:16px;margin:24px 0 8px">${title}</p>
-<p style="color:#A0A0A0;font-size:14px;line-height:22px;margin:0 0 12px">${message}</p>
-<p style="color:#A0A0A0;font-size:13px;line-height:20px;margin:0">Questions, complaints or privacy requests? Write to <a href="mailto:${SUPPORT_ADDRESS}" style="color:#99804A">${SUPPORT_ADDRESS}</a>.</p>
-</div></div>`;
+// Emails without a banner (partner invite, payout status, wallet change, admin test) in the same design
+export const layout = (title: string, message: string): string => brandedLayout({ title, message });
 
 // ---------------------------------------------------------------------
 // Branded layout with a banner image (design: Perpeye email templates PDF)
@@ -104,10 +97,9 @@ const layout = (title: string, message: string): string =>
 // The files live in the frontend under public/emails. File names are case sensitive on the server.
 const BANNER_BASE_URL = 'https://perpetual-prop-firm.vercel.app/emails';
 
-// Same action button as the frontend (GoldButton): white to #99804A gradient, dark text, square corners.
-// background-color is the fallback for clients that drop gradients (Outlook desktop).
+// Figma: square corners everywhere. The background-color is the fallback for clients without gradients (Outlook desktop).
 const goldButton = (label: string, href: string): string =>
-  `<a href="${href}" style="display:block;background-color:#99804A;background-image:linear-gradient(90deg,#FFFFFF 6.863%,#99804A 88.235%);color:#0F0F0F;font-size:14px;line-height:41px;text-align:center;text-decoration:none">${label}</a>`;
+  `<a href="${href}" style="display:inline-block;background-color:#99804A;background-image:linear-gradient(90deg,#99804A 0%,#FFFFFF 50%,#99804A 100%);border:solid #FFFFFF;border-width:1px 2px 1px 0;color:#0F0F0F;font-size:18px;line-height:56px;padding:0 34px;text-decoration:none">${label}&nbsp;&rarr;</a>`;
 
 // Banner files in the frontend folder public/emails (names must match exactly, including capital letters)
 const BANNERS = {
@@ -143,33 +135,33 @@ interface BrandedEmail {
   boxLabel?: string;
   boxValue?: string;
   marketing?: boolean; // footer with "Manage email preferences"
-  boxNote?: string;
-  isCode?: boolean; // large, spaced digits
+  tagline?: string; // white line under the message
+  notice?: string; // gold line under the box
+  boxNote?: string; // grey line under the box
+  isCode?: boolean; // large sign-in code
   button?: { label: string; path: string };
 }
 
 const brandedLayout = (mail: BrandedEmail): string => {
-  const valueStyle = mail.isCode ? 'font-size:34px;line-height:44px;letter-spacing:10px;padding-left:10px' : 'font-size:18px;line-height:26px';
   const appUrl = env.FRONTEND_URL.replace(/\/$/, '');
   const image = mail.banner && (/^https?:\/\//.test(mail.banner) ? mail.banner : `${BANNER_BASE_URL}/${mail.banner}`);
-  const footerNote = mail.marketing
-    ? `<a href="mailto:${SUPPORT_ADDRESS}?subject=Unsubscribe" style="color:#8A8A8A">Manage email preferences</a>`
-    : 'This is an automated account notification.';
-  return `<div style="max-width:560px;margin:0 auto;background:#0F0F0F;text-align:center;font-family:Arial,Helvetica,sans-serif">
-<div style="padding:16px 24px;text-align:right;color:#8A8A8A;font-size:12px">perpeye.xyz</div>
-${image ? `<img src="${image}" alt="${mail.title}" width="560" style="display:block;width:100%;height:auto;border:0">` : ''}
-<div style="padding:0 24px 24px">
-<h1 style="color:#FFFFFF;font-size:24px;line-height:32px;margin:24px 0 12px">${mail.title}</h1>
-<p style="color:#A0A0A0;font-size:14px;line-height:22px;margin:0 0 24px">${mail.message}</p>
-${mail.boxValue ? `<div style="background:#141414;border:1px solid #2E2E2E;border-radius:12px;padding:18px 12px;margin:0 0 20px">
-<div style="color:#C9B27A;font-size:12px;margin-bottom:8px">${mail.boxLabel ?? ''}</div>
-<div style="color:#F0DCA8;font-weight:700;${valueStyle}">${mail.boxValue}</div>
-${mail.boxNote ? `<div style="color:#8A8A8A;font-size:12px;margin-top:8px">${mail.boxNote}</div>` : ''}
-</div>` : ''}
-${mail.button ? goldButton(mail.button.label, `${appUrl}${mail.button.path}`) : ''}
-<div style="border-top:1px solid #2E2E2E;margin-top:28px;padding-top:16px;color:#8A8A8A;font-size:12px;line-height:20px">
-Perpeye &nbsp;|&nbsp; <a href="mailto:${SUPPORT_ADDRESS}" style="color:#8A8A8A">Support Center</a><br>${footerNote}
-</div>
+  // Two spans instead of a space, so that copying the code gives the digits only
+  const value = mail.isCode && mail.boxValue ? `<span style="margin-right:10px">${mail.boxValue.slice(0, 3)}</span><span>${mail.boxValue.slice(3)}</span>` : mail.boxValue;
+  const valueStyle = mail.isCode ? 'font-size:36px;line-height:44px' : 'font-size:20px;line-height:28px';
+  return `<div style="max-width:600px;margin:0 auto;background:#0F0F0F;text-align:center;font-family:'Neue Montreal','Helvetica Neue',Helvetica,Arial,sans-serif">
+${image ? `<img src="${image}" alt="${mail.title}" width="600" style="display:block;width:100%;height:auto;border:0">` : ''}
+<div style="padding:36px 28px 44px">
+<h1 style="color:#FFFFFF;font-size:28px;font-weight:500;letter-spacing:-0.5px;line-height:34px;margin:0 0 22px">${mail.title}</h1>
+<p style="color:#A0A0A0;font-size:16px;line-height:22px;max-width:480px;margin:0 auto">${mail.message}</p>
+${mail.tagline ? `<p style="color:#FFFFFF;font-size:16px;line-height:22px;margin:14px 0 0">${mail.tagline}</p>` : ''}
+${value ? `<div style="margin-top:26px"><div style="display:inline-block;min-width:216px;background:#1B1A14;padding:15px 22px">
+${mail.boxLabel ? `<div style="color:#A0A0A0;font-size:13px;line-height:18px;margin-bottom:4px">${mail.boxLabel}</div>` : ''}
+<div style="color:#99804A;font-weight:600;${valueStyle}">${value}</div>
+</div></div>` : ''}
+${mail.notice ? `<p style="color:#99804A;font-size:16px;line-height:22px;margin:30px 0 0">${mail.notice}</p>` : ''}
+${mail.boxNote ? `<p style="color:#A0A0A0;font-size:16px;line-height:22px;max-width:460px;margin:0 auto">${mail.boxNote}</p>` : ''}
+${mail.button ? `<div style="margin-top:32px">${goldButton(mail.button.label, `${appUrl}${mail.button.path}`)}</div>` : ''}
+${mail.marketing ? `<p style="font-size:12px;margin:32px 0 0"><a href="mailto:${SUPPORT_ADDRESS}?subject=Unsubscribe" style="color:#8A8A8A">Manage email preferences</a></p>` : ''}
 </div></div>`;
 };
 
@@ -184,9 +176,11 @@ const ANNOUNCEMENT_TOPICS = {
 export type AnnouncementTopic = keyof typeof ANNOUNCEMENT_TOPICS;
 export const isAnnouncementTopic = (value: unknown): value is AnnouncementTopic => Object.prototype.hasOwnProperty.call(ANNOUNCEMENT_TOPICS, String(value));
 
+const greeting = (username?: string) => (username ? `Hey @${escapeHtml(username)}` : 'Hey');
+
 export const emailTemplates = {
   // First sign-up only (email code or Google)
-  welcome: (portal: 'TRADER' | 'AFFILIATE', referralCode?: string) =>
+  welcome: (portal: 'TRADER' | 'AFFILIATE', referralCode?: string, username?: string) =>
     portal === 'AFFILIATE'
       ? {
           type: 'affiliates' as SenderType,
@@ -205,11 +199,10 @@ export const emailTemplates = {
           subject: 'Welcome to Perpeye',
           html: brandedLayout({
             banner: BANNERS.welcome,
-            title: 'Welcome to Perpeye',
-            message: 'Welcome aboard. Your trading journey starts here. Explore your dashboard and discover the accounts available to you.',
-            boxLabel: 'Your next step',
-            boxValue: 'Explore your dashboard',
-            button: { label: 'Get Started', path: '/dashboard' },
+            title: 'Welcome To Perpeye.',
+            message: `${greeting(username)}, your account is ready. Explore your dashboard, choose your challenge, and start your trading journey.`,
+            tagline: 'Trade crypto perps. Prove your skills. Get funded.',
+            button: { label: 'Explore your dashboard', path: '/dashboard' },
           }),
         },
   // An admin added this person as an affiliate partner
@@ -219,17 +212,17 @@ export const emailTemplates = {
     html: layout('Welcome, partner', `Hello ${escapeHtml(name)}, your Perpeye affiliate dashboard is ready. Sign in with this email address to get started.`),
   }),
   // Passwordless sign-in (trader /signup and affiliate /affiliates/join)
-  loginCode: (code: string) => ({
+  loginCode: (code: string, username?: string) => ({
     type: 'security' as SenderType,
     subject: `${code} is your Perpeye sign-in code`,
     html: brandedLayout({
       banner: BANNERS.loginCode,
-      title: 'Your login code',
-      message: 'Enter this one-time code to securely sign in to your Perpeye account. Never share it with anyone.',
-      boxLabel: 'ONE-TIME CODE',
+      title: 'Your Login Code.',
+      message: `${greeting(username)}, use the verification code below to securely sign in to your Perpeye account.`,
       boxValue: code,
-      boxNote: 'Do not share this code.',
       isCode: true,
+      notice: 'This code expires in 10 minutes.',
+      boxNote: 'Never share this code with anyone. If you didn’t request it, you can safely ignore this email.',
     }),
   }),
   // Payment confirmed, the account is issued by our team
@@ -335,7 +328,7 @@ export const emailTemplates = {
             boxValue: reason ? escapeHtml(reason) : undefined,
             button: { label: 'View Request', path: '/dashboard/payouts' },
           })
-        : `<p>Your payout request of <b>${amount}</b> is now <b>${status}</b>.</p>`,
+        : layout(`Payout ${status.toLowerCase()}`, `Your payout request of <b>${escapeHtml(amount)}</b> is now <b>${escapeHtml(status)}</b>.`),
   }),
   payoutCertificate: (detail: string) => ({
     type: 'payouts' as SenderType,

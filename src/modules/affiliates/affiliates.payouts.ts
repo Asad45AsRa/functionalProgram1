@@ -4,7 +4,7 @@ import { logger } from '../../config/logger';
 import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { toD, ZERO } from '../../utils/decimal';
-import { emailTemplates, sendEmail } from '../../services/email.service';
+import { emailTemplates, layout, sendEmail } from '../../services/email.service';
 import { audit } from '../audit/audit.service';
 import { getSetting } from '../settings/settings.service';
 import { AFFILIATE_HREF, assertActive, ensureProfile, getAffiliateConfig, getBalances, notify, releaseDueCommissions } from './affiliates.service';
@@ -98,7 +98,7 @@ export async function saveWallet(userId: string, address: string) {
       to: user.email,
       type: 'affiliates',
       subject: 'Your affiliate payout wallet was changed',
-      html: `<p>The payout wallet of your Perpeye affiliate account was changed to <b>${shorten(wallet)}</b>.</p><p>Withdrawals are paused for ${config.walletChangeCooldownHours} hours after a change. If this was not you, sign out of all devices and contact support.</p>`,
+      html: layout('Payout wallet changed', `The payout wallet of your Perpeye affiliate account was changed to <b>${shorten(wallet)}</b>.<br><br>Withdrawals are paused for ${config.walletChangeCooldownHours} hours after a change. If this was not you, sign out of all devices and contact support.`),
     });
   }
   return getPayoutSummary(userId);

@@ -65,7 +65,7 @@ async function issueCode(emailAddr: string, meta: SignupMeta) {
   await prisma.loginCode.create({
     data: { email: emailAddr, codeHash: hashCode(emailAddr, code), meta: meta as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + CODE_TTL_MS) },
   });
-  if (allowed) await sendEmail({ to: emailAddr, ...emailTemplates.loginCode(code) });
+  if (allowed) await sendEmail({ to: emailAddr, ...emailTemplates.loginCode(code, await handleOf(emailAddr)) });
   return { ok: true, resendInSeconds: RESEND_COOLDOWN_S, expiresInSeconds: CODE_TTL_MS / 1000 };
 }
 
@@ -108,6 +108,12 @@ export async function verifyEmailCode(req: FastifyRequest, reply: FastifyReply, 
   return { user: publicUser(user), isNewUser, needsProfile: needsProfile(user) };
 }
 
+// The name in "Hey @...": the username, or the first part of the email address before one is chosen
+async function handleOf(email: string): Promise<string> {
+  const user = await prisma.user.findUnique({ where: { email }, select: { username: true } }).catch(() => null);
+  return user?.username ?? email.split('@')[0]!;
+}
+
 // The device label (for example "Windows · Chrome") when this user has signed in before, but never on this kind of device.
 // Null for a known device, and when there is no earlier session to compare with. Never blocks the sign-in.
 async function newDeviceOf(userId: string, userAgent: string | undefined): Promise<string | null> {
@@ -138,7 +144,7 @@ export async function sendAdminLoginCode(emailAddr: string) {
   await prisma.loginCode.create({
     data: { email: key, codeHash: hashCode(key, code), expiresAt: new Date(Date.now() + CODE_TTL_MS) },
   });
-  await sendEmail({ to: emailAddr, ...emailTemplates.loginCode(code) });
+  await sendEmail({ to: emailAddr, ...emailTemplates.loginCode(code, await handleOf(emailAddr)) });
 }
 
 export async function verifyAdminLoginCode(emailAddr: string, code: string): Promise<boolean> {
@@ -229,7 +235,7 @@ async function signInOrCreate(emailAddr: string, meta: SignupMeta, extra: { goog
   // Affiliate program: tell the referrer and re-check their level (best effort, never blocks the sign-up)
   if (user.referredById) void onReferralSignup(user.referredById, user.id);
   // Welcome email, first sign-up only (sendEmail never throws)
-  void sendEmail({ to: emailAddr, ...emailTemplates.welcome(meta.portal === 'AFFILIATE' ? 'AFFILIATE' : 'TRADER', user.referralCode) });
+  void sendEmail({ to: emailAddr, ...emailTemplates.welcome(meta.portal === 'AFFILIATE' ? 'AFFILIATE' : 'TRADER', user.referralCode, user.username ?? emailAddr.split('@')[0]) });
   return { user, isNewUser: true };
 }
 

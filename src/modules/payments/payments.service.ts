@@ -3,6 +3,7 @@ import { freeCheckout } from '../../config/env';
 import { prisma } from '../../config/prisma';
 import { logger } from '../../config/logger';
 import { ApiError } from '../../utils/api-error';
+import { DEMO_KEY } from '../trading/demo.service';
 import { toD } from '../../utils/decimal';
 import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
 import { audit } from '../audit/audit.service';
@@ -12,7 +13,7 @@ import { createInvoice, fetchInvoiceStatus } from './plisio.client';
 import { buildRuleSnapshot } from '../risk/account-rules';
 import { getSetting } from '../settings/settings.service';
 import {
-  INSTANT_FUNDED_CAP,
+  MAX_ACTIVE_CAPITAL,
   PRODUCTS,
   assertAccountSize,
   provisioningFrom,
@@ -50,15 +51,23 @@ export async function productPlan(snap: ProductSnapshot) {
   });
 }
 
-/** Active funded capital of a trader (the Instant cap counts every ACTIVE funded account). */
-async function fundedCapitalOf(db: Tx | typeof prisma, userId: string) {
-  const funded = await db.tradingAccount.aggregate({ where: { userId, stage: 'FUNDED', status: 'ACTIVE' }, _sum: { startingBalance: true } });
-  return toD(funded._sum.startingBalance ?? 0);
+/**
+ * Capital a trader holds right now: every live account, challenge or funded (ACTIVE or PASS_CANDIDATE), demo excluded.
+ * A breached / disabled / closing account no longer counts, so its size can be bought again. A PASSED challenge is
+ * replaced by its funded account, which is counted instead.
+ */
+export async function activeCapitalOf(db: Tx | typeof prisma, userId: string) {
+  const live = await db.tradingAccount.aggregate({
+    // productKey can be NULL (older plans): NOT { productKey: DEMO } alone would drop those rows in SQL
+    where: { userId, status: { in: ['ACTIVE', 'PASS_CANDIDATE'] }, plan: { OR: [{ productKey: null }, { productKey: { not: DEMO_KEY } }] } },
+    _sum: { startingBalance: true },
+  });
+  return toD(live._sum.startingBalance ?? 0);
 }
 
 function fundedCapError(current: string, requested: number) {
-  return ApiError.unprocessable('FUNDED_CAPITAL_CAP', `Funded accounts are limited to $${INSTANT_FUNDED_CAP.toLocaleString('en-US')} in total per trader`, {
-    cap: INSTANT_FUNDED_CAP,
+  return ApiError.unprocessable('FUNDED_CAPITAL_CAP', `You can hold at most $${MAX_ACTIVE_CAPITAL.toLocaleString('en-US')} in active accounts at a time. A breached account frees its size again.`, {
+    cap: MAX_ACTIVE_CAPITAL,
     current,
     requested,
   });
@@ -74,9 +83,9 @@ export async function createProductCheckout(userId: string, input: { product: Pr
   if (!user.emailVerified) throw ApiError.forbidden('Please verify your email before buying');
 
   // Early, friendly check; the binding check runs again under the per-user lock at activation (CHK-05)
-  if (q.stage === 'FUNDED') {
-    const current = await fundedCapitalOf(prisma, userId);
-    if (current.plus(q.fundingAmount).gt(INSTANT_FUNDED_CAP)) throw fundedCapError(current.toString(), q.fundingAmount);
+  {
+    const current = await activeCapitalOf(prisma, userId);
+    if (current.plus(q.fundingAmount).gt(MAX_ACTIVE_CAPITAL)) throw fundedCapError(current.toString(), q.fundingAmount);
   }
 
   const plan = await productPlan(q.snapshot);
@@ -324,10 +333,10 @@ export async function activatePurchase(purchaseId: string): Promise<Activation> 
     } catch (err) {
       return hold(err instanceof ApiError ? err.code : 'INVALID_PROVISIONING', { size: String(purchase.accountSize ?? purchase.plan.accountSize) });
     }
-    if (prov.stage === 'FUNDED') {
-      const current = await fundedCapitalOf(tx, purchase.userId);
-      if (current.plus(toD(prov.size)).gt(INSTANT_FUNDED_CAP)) {
-        return hold('FUNDED_CAPITAL_CAP', { cap: INSTANT_FUNDED_CAP, current: current.toString(), requested: toD(prov.size).toString() });
+    {
+      const current = await activeCapitalOf(tx, purchase.userId);
+      if (current.plus(toD(prov.size)).gt(MAX_ACTIVE_CAPITAL)) {
+        return hold('FUNDED_CAPITAL_CAP', { cap: MAX_ACTIVE_CAPITAL, current: current.toString(), requested: toD(prov.size).toString() });
       }
     }
 
@@ -380,9 +389,9 @@ export async function issuePaidPurchase(purchaseId: string, actorId: string, rea
     const payoutConfig = await getSetting('payout');
     const prov = provisionOf(purchase, payoutConfig.profitSplitPct);
     assertAccountSize(toD(prov.size).toNumber());
-    if (prov.stage === 'FUNDED') {
-      const current = await fundedCapitalOf(tx, purchase.userId);
-      if (current.plus(toD(prov.size)).gt(INSTANT_FUNDED_CAP)) throw fundedCapError(current.toString(), toD(prov.size).toNumber());
+    {
+      const current = await activeCapitalOf(tx, purchase.userId);
+      if (current.plus(toD(prov.size)).gt(MAX_ACTIVE_CAPITAL)) throw fundedCapError(current.toString(), toD(prov.size).toNumber());
     }
 
     const account = await createAccountFromPurchase(tx, purchase, prov);

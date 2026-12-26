@@ -8,7 +8,7 @@ import { ApiError } from '../../utils/api-error';
 import { parse } from '../../utils/validate';
 import { verifyPlisioSignature } from './plisio.client';
 import * as service from './payments.service';
-import { CUSTOM_MULTIPLIER_RANGE, CUSTOM_OPTIONS, FEE_STEP, INSTANT_FUNDED_CAP, MAX_ACCOUNT_SIZE, PAYMENT_MAX, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, maxFeeFor, quote } from './checkout-products';
+import { CUSTOM_MULTIPLIER_RANGE, CUSTOM_OPTIONS, FEE_STEP, MAX_ACTIVE_CAPITAL, MAX_ACCOUNT_SIZE, PAYMENT_MAX, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, maxFeeFor, quote } from './checkout-products';
 
 const productBody = z.object({
   product: z.enum(PRODUCT_KEYS as [string, ...string[]]).transform((v) => v as (typeof PRODUCT_KEYS)[number]),
@@ -24,7 +24,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   app.get('/products', async () => ({
     payment: { min: PAYMENT_MIN, max: PAYMENT_MAX, step: FEE_STEP, currency: 'USD', wholeDollars: FEE_STEP === 1 },
     maxAccountSize: MAX_ACCOUNT_SIZE,
-    instantFundedCap: INSTANT_FUNDED_CAP,
+    instantFundedCap: MAX_ACTIVE_CAPITAL,
     products: Object.values(PRODUCTS)
       .filter((p) => p.enabled)
       .map((p) => ({

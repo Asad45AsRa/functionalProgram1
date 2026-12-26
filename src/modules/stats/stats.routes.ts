@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../config/prisma';
 import { toD } from '../../utils/decimal';
-import { INSTANT_FUNDED_CAP } from '../payments/checkout-products';
+import { MAX_ACTIVE_CAPITAL } from '../payments/checkout-products';
 import { getSetting } from '../settings/settings.service';
 
 // =====================================================================
@@ -44,7 +44,7 @@ async function compute() {
     activeTraders: activeTraders.length,
     recentPayouts: recent.map((p) => ({ wallet: maskWallet(p.walletAddress), amountUsd: toD(p.amount).toNumber(), at: p.createdAt.toISOString() })),
     // Programme facts shown next to the figures
-    maxTotalFundingUsd: INSTANT_FUNDED_CAP,
+    maxTotalFundingUsd: MAX_ACTIVE_CAPITAL,
     profitSplitPct: toD(payoutSettings.profitSplitPct).toNumber(),
     payoutCooldownHours: payoutSettings.cooldownHours,
   };

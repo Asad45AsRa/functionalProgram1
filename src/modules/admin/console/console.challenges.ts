@@ -12,8 +12,8 @@ import { userName } from './console.trading';
 // by the payment itself: an administrator issues the account from this page.
 //   * issue         creates the trading account of a purchase whose payment was received (exactly one per purchase)
 //   * mark-funded   moves the account of a purchase to the FUNDED stage, even when the account was breached
-//                   (same function as Trading accounts > Pass, see risk/admin-pass.ts: the old account is frozen as PASSED,
-//                   one funded account is created with the original balance, nothing in the ledger is rewritten)
+//                   (same function as Trading accounts > Pass, see risk/admin-pass.ts: the same account moves to the funded
+//                   stage with the original balance, nothing in the ledger is rewritten)
 // =====================================================================
 
 const CAP = 2000;

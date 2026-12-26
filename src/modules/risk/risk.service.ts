@@ -17,6 +17,7 @@ import { buildRuleSnapshot, rulesOf, type RuleSnapshotJson } from './account-rul
 import { openBatches, startForcedClose, stepForcedClose, summarizeBatch } from './forced-close.service';
 import { latestBreachEvent } from './breach-review.service';
 import { computeFloors, evalEligibleNet, evaluateRisk, isEligibleTargetMet, isHardBreach, latestResetBoundary, reviewDeadlineOf, tradingDateOf, type RiskInput, type RiskResult } from './risk-rules';
+import { moveToFundedStage } from './funded-stage';
 import { computePerformanceMetrics } from './performance-metrics';
 import { riskUsage } from './risk-guards';
 import { notifyRiskOutcomes } from './risk-notifications';
@@ -80,6 +81,7 @@ function riskInputOf(account: AccountWithPlan, equity: Decimal, estimatedExitFee
     dayStartBalance: toD(account.dayStartBalance),
     dailyLossPct: rules.dailyLossPct,
     maxDrawdownPct: rules.maxDrawdownPct,
+    minDailyAllowance: rules.minDailyAllowance,
     profitTargetPct: rules.profitTargetPct,
     equity,
     estimatedExitFees,
@@ -277,43 +279,15 @@ async function forceCloseForMargin(tx: Tx, accountId: string, details: Prisma.In
 }
 
 // Challenge passed (Risk V5.1 RE-19): the account is flat and every closing fee / funding row is booked, the ELIGIBLE closed net
-// reached the profit target and there is no breach. The evaluation account is frozen (PASSED, history stays read-only) and exactly
-// ONE funded account is created from the ORIGINAL Starting Trading Power (evaluation profit is never carried over).
+// reached the profit target and there is no breach. The SAME account moves to the funded stage (the account number never changes)
+// and restarts from the ORIGINAL Starting Trading Power (evaluation profit is never carried over).
 async function passChallenge(tx: Tx, account: AccountWithPlan, result: RiskResult, snapshot: AccountSnapshot, eligible: { closedPnl: Decimal; fees: Decimal; netFunding: Decimal; net: Decimal }): Promise<string> {
   const accountId = account.id;
-  const rules = rulesOf(account);
 
-  // Exactly one stage transition: a repeated call returns the funded account that already exists
-  const existing = await tx.tradingAccount.findFirst({ where: { sourceAccountId: accountId, stage: 'FUNDED' }, select: { id: true } });
-  if (existing) return existing.id;
+  // Exactly one stage transition: an account that is already funded is left as it is
+  if (account.stage === 'FUNDED') return accountId;
 
-  await tx.tradingAccount.update({ where: { id: accountId }, data: { status: 'PASSED', statusReason: 'Profit target reached' } });
-
-  // The funded account starts again at the ORIGINAL Starting Trading Power and keeps the saved rules of the evaluation account
-  const baseSnapshot = (account.ruleSnapshot as unknown as RuleSnapshotJson | null) ?? (buildRuleSnapshot(account.plan, rules.startingBalance, 'CHALLENGE', rules.profitSplitPct) as unknown as RuleSnapshotJson);
-  const fundedSnapshot = { ...baseSnapshot, stage: 'FUNDED', profitTargetPct: '0', sourceAccountId: accountId, createdAt: new Date().toISOString() };
-  const funded = await tx.tradingAccount.create({
-    data: {
-      userId: account.userId,
-      planId: account.planId,
-      sourceAccountId: account.id,
-      stage: 'FUNDED',
-      startingBalance: rules.startingBalance.toFixed(),
-      highWaterMark: rules.startingBalance.toFixed(),
-      dayStartBalance: rules.startingBalance.toFixed(),
-      dayStartEquity: rules.startingBalance.toFixed(),
-      ruleSnapshot: fundedSnapshot as unknown as Prisma.InputJsonObject,
-    },
-  });
-  await postLedgerEntry(tx, {
-    accountId: funded.id,
-    type: 'DEPOSIT',
-    amount: rules.startingBalance,
-    refType: 'challenge',
-    refId: account.id,
-    idempotencyKey: `funded:${funded.id}:initial`,
-    description: 'Funded account activation',
-  });
+  const fundedAccountId = await moveToFundedStage(tx, account, 'Funded stage activation');
 
   const details: Prisma.InputJsonObject = {
     ...evidenceOf(account, result, snapshot),
@@ -326,12 +300,12 @@ async function passChallenge(tx: Tx, account: AccountWithPlan, result: RiskResul
     bookedTradeFees: eligible.fees.toString(),
     netBookedFunding: eligible.netFunding.toString(),
     netSettledBalance: snapshot.balance.toString(),
-    fundedAccountId: funded.id,
+    fundedAccountId,
   };
   await recordEvent(tx, accountId, 'PROFIT_TARGET_REACHED', details);
-  await recordAccountEvent(tx, accountId, 'PASS', { fundedAccountId: funded.id });
+  await recordAccountEvent(tx, accountId, 'PASS', { fundedAccountId });
   await audit({ action: 'risk.challenge_passed', entity: 'TradingAccount', entityId: accountId, metadata: details }, tx);
-  return funded.id;
+  return fundedAccountId;
 }
 
 // The target was reached on a projection while positions are still open: PASS_CANDIDATE (Risk V5.1 RE-19). New exposure is blocked,
@@ -700,6 +674,9 @@ async function realizedBalanceAt(tx: Tx, accountId: string, boundary: Date, fall
     orderBy: { createdAt: 'desc' },
     select: { balanceAfter: true },
   });
+  // The account moved to the funded stage after this boundary: the challenge balance must not become the funded day-start
+  const stageChange = await tx.ledgerEntry.findUnique({ where: { idempotencyKey: `funded:${accountId}:initial` }, select: { createdAt: true } });
+  if (stageChange && stageChange.createdAt >= boundary) return fallback;
   const base = last ? toD(last.balanceAfter) : fallback;
 
   // Funding rows whose economic hour is the closing hour (hourStart <= boundary) and that were booked at or after the boundary
@@ -756,6 +733,7 @@ async function resetOneAccount(accountId: string, boundary: Date, now: Date): Pr
         dayStartBalance: dayStart,
         dailyLossPct: rules.dailyLossPct,
         maxDrawdownPct: rules.maxDrawdownPct,
+        minDailyAllowance: rules.minDailyAllowance,
       });
 
       await tx.dailyRiskSnapshot.create({
@@ -841,11 +819,24 @@ export async function rebaseDailyFloorForPayout(tx: Tx, accountId: string, payou
 
   const snapshot = await computeAccountSnapshot(tx, accountId);
   const rules = rulesOf(account);
+  // The daily loss limit the trader had before the payout is kept on this account permanently (it can never shrink)
+  const before = computeFloors({
+    startingBalance: toD(account.startingBalance),
+    dayStartBalance: toD(account.dayStartBalance),
+    dailyLossPct: rules.dailyLossPct,
+    maxDrawdownPct: rules.maxDrawdownPct,
+    minDailyAllowance: rules.minDailyAllowance,
+  });
+  await tx.tradingAccount.update({
+    where: { id: accountId },
+    data: { ruleSnapshot: { ...((account.ruleSnapshot as Prisma.JsonObject | null) ?? {}), minDailyAllowance: before.dailyAllowance.toFixed() } },
+  });
   const floors = computeFloors({
     startingBalance: toD(account.startingBalance),
     dayStartBalance: snapshot.balance,
     dailyLossPct: rules.dailyLossPct,
     maxDrawdownPct: rules.maxDrawdownPct,
+    minDailyAllowance: before.dailyAllowance,
   });
 
   await tx.dailyRiskSnapshot.create({

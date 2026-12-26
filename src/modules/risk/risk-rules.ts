@@ -25,6 +25,8 @@ export interface RiskFloorInput {
   dayStartBalance: Decimal;
   dailyLossPct: Decimal;
   maxDrawdownPct: Decimal;
+  // Daily loss limit (USD) kept from before a payout
+  minDailyAllowance?: Decimal;
 }
 
 export interface RiskFloors {
@@ -39,7 +41,7 @@ export interface RiskFloors {
 
 export function computeFloors(input: RiskFloorInput): RiskFloors {
   const allowanceBase = Decimal.max(input.startingBalance, input.dayStartBalance);
-  const dailyAllowance = allowanceBase.mul(input.dailyLossPct).div(HUNDRED);
+  const dailyAllowance = Decimal.max(allowanceBase.mul(input.dailyLossPct).div(HUNDRED), input.minDailyAllowance ?? 0);
   const dailyFloor = input.dayStartBalance.minus(dailyAllowance);
   const staticFloor = input.startingBalance.minus(input.startingBalance.mul(input.maxDrawdownPct).div(HUNDRED));
 

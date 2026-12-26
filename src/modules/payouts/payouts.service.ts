@@ -10,6 +10,9 @@ import { audit } from '../audit/audit.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
 import { evaluateAccount, eligibleNetOf, rebaseDailyFloorForPayout } from '../risk/risk.service';
 import { recordAccountEvent } from '../trading/account-events';
+import { cancelActiveOrders } from '../trading/order-engine';
+import { closeAllPositions } from '../trading/trading.service';
+import { tradingEvents } from '../trading/trading-events';
 import { accountRecoveryGate, durableReadinessVerdict } from '../risk/readiness';
 import { verifyUsdcTransfer } from './chain-verify';
 import { getSetting } from '../settings/settings.service';
@@ -57,8 +60,21 @@ async function sendPayoutCertificateEmails(userId: string, to: string, detail: s
   }
 }
 
+// Closes all open positions of all accounts of the trader at market. The request stops if any position stays open.
+async function closePositionsForPayout(userId: string) {
+  const accounts = await prisma.tradingAccount.findMany({
+    where: { userId, status: { in: ['ACTIVE', 'PASS_CANDIDATE'] }, positions: { some: { size: { gt: 0 } } } },
+    select: { id: true },
+  });
+  for (const { id } of accounts) {
+    const { results } = await closeAllPositions(userId, id);
+    const failed = results.find((r) => toD(r.remaining).gt(0));
+    if (failed) throw ApiError.unprocessable('POSITIONS_OPEN', `Could not close ${failed.symbol}: ${failed.error?.message ?? 'not enough liquidity'}. Try again.`);
+  }
+}
+
 // Payout request (Risk V5.1 RE-20 / RE-21, Calculation V5.1 CE-13). In ONE transaction under the trader's account row locks:
-//   funded and ACTIVE, all positions flat, funding settled, no pending request, 24 h account cooldown after a completed payout,
+//   funded and ACTIVE, all positions of all accounts are closed automatically, funding settled, no pending request, 24 h account cooldown after a completed payout,
 //   trader-wide rolling 24 h net cap, minimum net amount, Instant first-payout skill gate (>= 1 percent eligible closed net,
 //   first gross <= 5 percent of S). Then the FULL gross distribution is reserved ONCE (ledger debit), the daily floor is rebased
 //   ONCE, and amount = the trader share (gross x saved split). Rejection restores the gross once. Confirmation never debits again.
@@ -83,6 +99,21 @@ export async function requestPayout(
     throw ApiError.unprocessable('EXCEEDS_AVAILABLE', `Available for payout: ${info.available.toString()}`);
   }
   const config = info.config;
+  // Cheap checks first, so that positions are not closed for a request that would be refused anyway
+  const inProgress = await prisma.payout.count({ where: { accountId: input.accountId, status: { in: ['REQUESTED', 'APPROVED', 'SENT'] } } });
+  if (inProgress > 0) throw ApiError.unprocessable('PAYOUT_PENDING_EXISTS', 'A payout request of this account is already in progress');
+  const cooldownSince = new Date(Date.now() - config.cooldownHours * 3_600_000);
+  const paidRecently = await prisma.payout.findFirst({ where: { accountId: input.accountId, status: 'CONFIRMED', updatedAt: { gte: cooldownSince } }, select: { id: true } });
+  if (paidRecently) throw ApiError.unprocessable('PAYOUT_COOLDOWN', `One completed payout per account per ${config.cooldownHours} hours`);
+  const lastDay = await prisma.payout.aggregate({ where: { userId, status: { in: ['REQUESTED', 'APPROVED', 'SENT', 'CONFIRMED'] }, createdAt: { gte: new Date(Date.now() - 24 * 3_600_000) } }, _sum: { amount: true } });
+  if (toD(lastDay._sum.amount ?? 0).plus(input.amount).gt(toD(config.traderRollingCapUsd))) {
+    throw ApiError.unprocessable('ROLLING_CAP_EXCEEDED', `At most ${config.traderRollingCapUsd} USD net can be paid out in 24 hours across all your accounts`);
+  }
+
+  // Close every open position on all accounts of the trader
+  await closePositionsForPayout(userId);
+  const lockedAccountIds: string[] = [];
+
   const split = new Decimal(config.profitSplitPct).div(100);
   const gross = input.amount.div(split).toDecimalPlaces(6, Decimal.ROUND_HALF_UP);
   const firm = gross.minus(input.amount);
@@ -101,7 +132,7 @@ export async function requestPayout(
       if (account.resetHoldSince) throw ApiError.unprocessable('RESET_PENDING', 'The daily reset of this account is still in progress, try again shortly');
 
       // Positions flat, funding settled
-      const open = await tx.position.count({ where: { accountId: account.id, size: { gt: 0 } } });
+      const open = await tx.position.count({ where: { size: { gt: 0 }, account: { userId, status: { in: ['ACTIVE', 'PASS_CANDIDATE'] } } } });
       if (open > 0) throw ApiError.unprocessable('POSITIONS_OPEN', 'Close all positions before requesting a payout');
       const unsettled = await tx.fundingPayment.count({ where: { accountId: account.id, appliedAt: null } });
       if (unsettled > 0) throw ApiError.unprocessable('FUNDING_UNSETTLED', 'Funding is still being settled, try again shortly');
@@ -167,11 +198,18 @@ export async function requestPayout(
         description: `Payout reservation (gross ${gross.toFixed(6)}, trader ${input.amount.toFixed(6)}, firm ${firm.toFixed(6)})`,
       });
       await rebaseDailyFloorForPayout(tx, account.id, created.id);
+      // Cancel the working orders of every account, so nothing can fill while the payout is waiting
+      const owned = await tx.tradingAccount.findMany({ where: { userId }, select: { id: true } });
+      for (const { id } of owned) {
+        await cancelActiveOrders(tx, id, 'PAYOUT_REQUESTED');
+        lockedAccountIds.push(id);
+      }
       await recordAccountEvent(tx, account.id, 'PAYOUT', { payoutId: created.id, status: 'REQUESTED', gross: gross.toFixed(6), traderShare: input.amount.toFixed(6) });
       return created;
     },
     txLimits({ timeout: 15_000 }),
   );
+  for (const id of lockedAccountIds) tradingEvents.accountChanged(id, 'cancel');
   // The reservation moved the balance: verify the risk state before trading resumes
   await evaluateAccount(input.accountId).catch(() => undefined);
   await sendPayoutRequestedEmail(userId, payout.id, input);

@@ -194,6 +194,7 @@ export async function loadState(tx: Tx, accountId: string, ignore: ReadonlySet<s
       dayStartBalance: toD(account.dayStartBalance),
       dailyLossPct: rules.dailyLossPct,
       maxDrawdownPct: rules.maxDrawdownPct,
+      minDailyAllowance: rules.minDailyAllowance,
     }),
     rows: positions.map((p) => ({
       id: p.id,
@@ -996,6 +997,9 @@ export async function submitOrder(tx: Tx, params: OrderParams): Promise<OrderRes
     const accountGate = await accountRecoveryGate(tx, params.accountId);
     if (accountGate) reject('ACCOUNT_RECOVERY_PENDING', 'New positions are blocked until the funding of this account is fully resolved', { reason: accountGate });
     if (account.resetHoldSince) reject('ACCOUNT_RESET_PENDING', 'New positions are blocked until the daily reset of this account is complete', { reason: account.resetHoldReason });
+    // While any payout of this trader is waiting to be paid, none of the trader's accounts can trade
+    const payoutInProgress = await tx.payout.count({ where: { userId: account.userId, status: { in: ['REQUESTED', 'APPROVED', 'SENT'] } } });
+    if (payoutInProgress > 0) reject('PAYOUT_IN_PROGRESS', 'Trading is locked until your requested payout is paid');
   }
 
   // Account stage permissions (Risk V5.1 RE-22). Only an ACTIVE account trades. A PASS_CANDIDATE account may still reduce

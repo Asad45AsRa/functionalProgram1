@@ -262,11 +262,16 @@ export async function setPositionMode(userId: string, accountId: string, mode: P
 // ----------------------------- Queries --------------------------------
 
 export async function listMyAccounts(userId: string) {
-  return prisma.tradingAccount.findMany({
+  const accounts = await prisma.tradingAccount.findMany({
     where: { userId },
-    include: { plan: { select: { name: true, productKey: true } } },
+    include: {
+      plan: { select: { name: true, productKey: true } },
+      payouts: { where: { status: { in: ['REQUESTED', 'APPROVED', 'SENT'] } }, select: { id: true } },
+    },
     orderBy: { createdAt: 'desc' },
   });
+  // payoutPhase: this account has a payout that is not paid yet
+  return accounts.map(({ payouts, ...account }) => ({ ...account, payoutPhase: payouts.length > 0 }));
 }
 
 // Live risk and performance view: floors, room, profit target progress, exposure, margin and trading results.

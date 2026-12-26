@@ -18,6 +18,8 @@ export interface AccountRules {
   profitTargetPct: Decimal;
   dailyLossPct: Decimal;
   maxDrawdownPct: Decimal;
+  // Daily loss limit (USD) kept from before a payout: the limit is never smaller than this
+  minDailyAllowance?: Decimal;
   maxLeverage: number;
   grossExposureMultiple: number;
   // Trader profit share in percent (80 = 80 percent)
@@ -35,6 +37,7 @@ export interface RuleSnapshotJson {
   profitTargetPct: string;
   dailyLossPct: string;
   maxDrawdownPct: string;
+  minDailyAllowance?: string;
   maxLeverage: number;
   grossExposureMultiple: number;
   profitSplitPct?: string;
@@ -81,6 +84,7 @@ export function rulesOf(account: AccountForRules, defaultSplitPct: Decimal.Value
       profitTargetPct: toD(snap.profitTargetPct),
       dailyLossPct: toD(snap.dailyLossPct),
       maxDrawdownPct: toD(snap.maxDrawdownPct),
+      minDailyAllowance: toD(snap.minDailyAllowance ?? 0),
       maxLeverage: snap.maxLeverage,
       grossExposureMultiple: snap.grossExposureMultiple,
       profitSplitPct: toD(snap.profitSplitPct ?? defaultSplitPct),
@@ -95,6 +99,7 @@ export function rulesOf(account: AccountForRules, defaultSplitPct: Decimal.Value
     profitTargetPct: account.stage === 'FUNDED' ? new Decimal(0) : toD(account.plan.profitTargetPct),
     dailyLossPct: toD(account.plan.dailyLossPct),
     maxDrawdownPct: toD(account.plan.maxDrawdownPct),
+    minDailyAllowance: toD(snap?.minDailyAllowance ?? 0),
     maxLeverage: account.plan.maxLeverage,
     grossExposureMultiple: account.plan.grossExposureMultiple,
     profitSplitPct: toD(defaultSplitPct),

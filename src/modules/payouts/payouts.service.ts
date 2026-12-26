@@ -263,10 +263,12 @@ export async function approvePayout(id: string, adminId: string) {
     // RK-03: approval is a payout decision too: the durable readiness and the account funding state must prove a safe system
     if (!(await durableReadinessVerdict(tx)).ok) throw ApiError.unprocessable('PAYOUTS_NOT_READY', 'Payouts are temporarily unavailable while the system recovers');
     if (await accountRecoveryGate(tx, payout.accountId)) throw ApiError.unprocessable('FUNDING_UNSETTLED', 'Funding of this account is not fully resolved');
-    await tx.payout.update({
-      where: { id },
+    // Status is re-checked inside the transaction, so approve and reject can never both succeed
+    const { count } = await tx.payout.updateMany({
+      where: { id, status: 'REQUESTED' },
       data: { status: 'APPROVED', reviewedById: adminId, reviewedAt: new Date() },
     });
+    if (count !== 1) throw ApiError.conflict('Only requested payouts can be approved');
     if (!payout.reservedAt) {
       await postLedgerEntry(tx, {
         accountId: payout.accountId,
@@ -289,10 +291,12 @@ export async function rejectPayout(id: string, adminId: string, reason: string) 
   if (payout.status !== 'REQUESTED') throw ApiError.conflict('Only requested payouts can be rejected');
 
   await prisma.$transaction(async (tx) => {
-    await tx.payout.update({
-      where: { id },
+    // Status is re-checked inside the transaction, so approve and reject can never both succeed
+    const { count } = await tx.payout.updateMany({
+      where: { id, status: 'REQUESTED' },
       data: { status: 'REJECTED', rejectReason: reason, reviewedById: adminId, reviewedAt: new Date(), restoredAt: payout.reservedAt ? new Date() : null },
     });
+    if (count !== 1) throw ApiError.conflict('Only requested payouts can be rejected');
     if (payout.reservedAt && !payout.restoredAt) {
       await postLedgerEntry(tx, {
         accountId: payout.accountId,

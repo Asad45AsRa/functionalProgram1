@@ -270,8 +270,14 @@ export async function listMyAccounts(userId: string) {
     },
     orderBy: { createdAt: 'desc' },
   });
+  // A challenge passed in place keeps the same account id. The stage-change ledger entry holds its history.
+  const stageEntries = await prisma.ledgerEntry.findMany({
+    where: { idempotencyKey: { in: accounts.filter((a) => a.stage === 'FUNDED' && a.sourceAccountId === a.id).map((a) => `funded:${a.id}:initial`) } },
+    select: { accountId: true, amount: true, balanceAfter: true, createdAt: true },
+  });
+  const historyByAccount = new Map(stageEntries.map((e) => [e.accountId, { passedAt: e.createdAt, finalBalance: e.balanceAfter.minus(e.amount).toFixed() }]));
   // payoutPhase: this account has a payout that is not paid yet
-  return accounts.map(({ payouts, ...account }) => ({ ...account, payoutPhase: payouts.length > 0 }));
+  return accounts.map(({ payouts, ...account }) => ({ ...account, payoutPhase: payouts.length > 0, challengeHistory: historyByAccount.get(account.id) ?? null }));
 }
 
 // Live risk and performance view: floors, room, profit target progress, exposure, margin and trading results.

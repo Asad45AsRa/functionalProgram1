@@ -5,6 +5,9 @@ import { sendEmail, layout } from '../../../services/email.service';
 import { getHealth } from '../../health/health.service';
 import { syncPurchaseWithPlisio } from '../../payments/payments.service';
 import { priceFeed } from '../../markets/price-feed';
+import { toD } from '../../../utils/decimal';
+import { lockAccount, getRiskStatus } from '../../risk/risk.service';
+import { DEMO_KEY } from '../../trading/demo.service';
 import { loadSections } from './console.settings';
 import { dispatchAnnouncementEmails, prepareAnnouncement, sendAnnouncementTest } from './announcement-email';
 import { must, needReason, store, storeResource, type ResourceDef, type Row } from './console.core';
@@ -175,27 +178,34 @@ export const kyc: ResourceDef = storeResource('kyc', {
 
 // ------------------------------ Demo accounts (console records) ----------------------------
 
-export const demoAccounts: ResourceDef = storeResource('demo-accounts', {
+// Demo accounts are real trading accounts (plan.productKey DEMO) opened by traders through POST /demo
+export const demoAccounts: ResourceDef = {
   page: 'demo',
-  prefix: 'DM',
-  defaults: { status: 'active', restarts: 0, pnl: 0, targetProgress: 0, lastRestartAt: '' },
-  beforeSave: async (row, _a, isNew) => {
-    if (isNew) {
-      const demo = (await loadSections()).demo;
-      row.balance = row.startBalance = row.equity = Number(demo.balance);
-      row.createdAt = new Date().toISOString();
-    }
+  readOnly: true,
+  load: async () => {
+    const rows = await prisma.tradingAccount.findMany({ where: { plan: { productKey: DEMO_KEY } }, orderBy: { createdAt: 'desc' }, take: 500, include: { user: { select: { displayName: true, username: true, email: true } } } });
+    return Promise.all(rows.map(async (a) => {
+      const balance = toD(a.balance).toNumber();
+      const start = toD(a.startingBalance).toNumber();
+      const active = a.status === 'ACTIVE';
+      // Live equity and target progress for active demos; the booked balance if the risk engine cannot answer
+      const s = active ? await getRiskStatus(a.id).catch(() => null) : null;
+      const equity = s ? toD(s.equity).toNumber() : balance;
+      return {
+        id: a.id, traderName: a.user.displayName || a.user.username || a.user.email, balance, startBalance: start, equity,
+        pnl: Math.round((equity - start) * 100) / 100, targetProgress: s ? Number(s.profitTarget.progressPct) : 0, restarts: 0,
+        status: active ? 'active' : 'closed', createdAt: a.createdAt.toISOString(), lastRestartAt: '',
+      };
+    }));
   },
   actions: {
-    restart: { run: async (d) => {
-      must(d.status === 'active', 'Only an active demo account can be restarted.');
-      const limit = Number((await loadSections()).demo.restartLimit);
-      must(limit === 0 || Number(d.restarts) < limit, `The restart limit of ${limit} has been reached.`);
-      await store.update('demo-accounts', String(d.id), { balance: d.startBalance, equity: d.startBalance, pnl: 0, targetProgress: 0, restarts: Number(d.restarts) + 1, lastRestartAt: new Date().toISOString() });
+    close: { run: async (d, b, actor) => {
+      const reason = needReason(b);
+      must(d.status === 'active', 'This demo account is already closed.');
+      await lockAccount(String(d.id), 'DISABLED', 'MANUAL_LOCK', reason, { reason }, actor.id);
     } },
-    close: { run: async (d, b) => { needReason(b); must(d.status === 'active', 'This demo account is already closed.'); await store.update('demo-accounts', String(d.id), { status: 'closed' }); } },
   },
-});
+};
 
 // ------------------------------ Alerts ----------------------------
 

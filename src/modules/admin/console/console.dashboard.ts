@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { assertAccountSize } from '../../payments/checkout-products';
 import { prisma } from '../../../config/prisma';
 import { ApiError } from '../../../utils/api-error';
 import { toD } from '../../../utils/decimal';
@@ -342,7 +343,11 @@ export async function issueAccount(actor: Actor, body: Row) {
   must(!!trader, 'Choose an existing trader (id, email or username).', 400);
   const plan = await prisma.plan.findUnique({ where: { id: String(body.planId ?? '') } });
   must(!!plan && plan.isActive, 'Choose an active plan.', 400);
-  const purchase = await prisma.purchase.create({ data: { userId: trader!.id, planId: plan!.id, amount: 0, currency: 'USD' } });
+  // Capital typed by the admin. Required for plans that have no fixed size ($0).
+  const capital = Number(body.capital ?? 0);
+  must(capital > 0 || toD(plan!.accountSize).toNumber() > 0, 'Enter the account capital for this plan.', 400);
+  if (capital) assertAccountSize(capital);
+  const purchase = await prisma.purchase.create({ data: { userId: trader!.id, planId: plan!.id, amount: 0, currency: 'USD', ...(capital > 0 ? { accountSize: capital } : {}) } });
   await activatePurchase(purchase.id);
   const account = await prisma.tradingAccount.findUnique({ where: { purchaseId: purchase.id } });
   must(!!account, 'The account could not be created. See the purchase in the payments list.');

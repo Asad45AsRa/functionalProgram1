@@ -7,6 +7,7 @@ import { adminPassChallenge } from '../../risk/admin-pass';
 import { tradingEvents } from '../../trading/trading-events';
 import { deviceLabel } from '../../auth/session';
 import { audit } from '../../audit/audit.service';
+import { sendEmail } from '../../../services/email.service';
 import { iso, must, needReason, notFound, round2, store, type ResourceDef, type Row } from './console.core';
 
 // =====================================================================
@@ -80,6 +81,17 @@ async function resetUsername(userId: string) {
   must(false, 'Could not pick a free username. Try again.');
 }
 
+// Suspension number that permanently blocks a trader.
+const BLOCK_AT = 3;
+const suspensions = (userId: string) => prisma.auditLog.count({ where: { entity: 'User', entityId: userId, action: 'user.disabled' } });
+
+async function mailTrader(userId: string, subject: string, message: string, reason: string) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  if (!user) return;
+  const safe = reason.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  await sendEmail({ to: user.email, type: 'support', subject, html: `<p>${message}</p><p>Reason: ${safe}</p>` });
+}
+
 export const traders: ResourceDef = {
   page: 'traders',
   readOnly: true,
@@ -91,8 +103,17 @@ export const traders: ResourceDef = {
       await prisma.user.update({ where: { id: String(row.id) }, data: { isActive: false } });
       await signOutEverywhere(String(row.id));
       await audit({ actorId: a.id, action: 'user.disabled', entity: 'User', entityId: String(row.id), metadata: { reason } });
+      const count = await suspensions(String(row.id));
+      if (count >= BLOCK_AT) await mailTrader(String(row.id), 'Your Perpeye account is blocked', 'Your account was suspended for the third time and is now permanently blocked.', reason);
+      else await mailTrader(String(row.id), `Perpeye warning ${count} of ${BLOCK_AT}`, `Your account has been suspended. This is warning ${count}. A third suspension blocks your account permanently.`, reason);
+    } },
+    warn: { right: 'traders.suspend', run: async (row, body, a) => {
+      const reason = needReason(body);
+      await audit({ actorId: a.id, action: 'user.warned', entity: 'User', entityId: String(row.id), metadata: { reason } });
+      await mailTrader(String(row.id), 'Perpeye account warning', 'You have received a warning from the Perpeye team.', reason);
     } },
     unsuspend: { right: 'traders.suspend', run: async (row, _b, a) => {
+      must((await suspensions(String(row.id))) < BLOCK_AT, 'This trader is permanently blocked after three suspensions.');
       await prisma.user.update({ where: { id: String(row.id) }, data: { isActive: true } });
       await audit({ actorId: a.id, action: 'user.enabled', entity: 'User', entityId: String(row.id) });
     } },
@@ -164,18 +185,22 @@ async function accountRows(): Promise<Row[]> {
     targetProgress: 0,
     tradingDays: 0,
     rulesSnapshot: `${a.plan.name} v${a.plan.ruleVersion}`,
+    model: a.plan.name,
     status: ACCOUNT_STATUS[a.status],
     createdAt: iso(a.createdAt),
     version: a.version,
   }));
 }
 
+// "$used of $limit (rule %)", with the real amounts from the risk engine
+const used = (loss: string, limit: string, ratePct: string) => `$${Number(loss).toFixed(2)} of $${Number(limit).toFixed(2)} (${Number(ratePct)}%)`;
+
 // Live equity, loss usage and target progress come from the risk engine (page rows only)
 async function decorateAccounts(rows: Row[]): Promise<Row[]> {
   return Promise.all(rows.map(async (r) => {
     try {
       const s = await getRiskStatus(String(r.id));
-      return { ...r, equity: toD(s.equity).toNumber(), pnl: round2(toD(s.equity).minus(toD(s.startingBalance)).toNumber()), dailyLossUsed: Number(s.usage.dailyUsedPct), drawdownUsed: Number(s.usage.staticUsedPct), targetProgress: Number(s.profitTarget.progressPct), tradingDays: s.profitTarget.tradingDays };
+      return { ...r, equity: toD(s.equity).toNumber(), pnl: round2(toD(s.equity).minus(toD(s.startingBalance)).toNumber()), dailyLossUsed: Number(s.usage.dailyUsedPct), drawdownUsed: Number(s.usage.staticUsedPct), targetProgress: Number(s.profitTarget.progressPct), dailyLossText: used(s.dailyLoss.lossToday, s.dailyLoss.allowance, s.dailyLoss.ratePct), drawdownText: used(s.staticDrawdown.loss, s.staticDrawdown.limit, s.staticDrawdown.ratePct), tradingDays: s.profitTarget.tradingDays };
     } catch {
       return r;
     }
@@ -214,7 +239,7 @@ export const accounts: ResourceDef = {
 
 // ------------------------------ Orders, fills, fees ----------------------------
 
-const named = { account: { select: { user: { select: { displayName: true, username: true, email: true } } } }, market: { select: { symbol: true } } } as const;
+const named = { account: { select: { plan: { select: { name: true } }, user: { select: { displayName: true, username: true, email: true } } } }, market: { select: { symbol: true } } } as const;
 
 export const activity: ResourceDef = {
   page: 'activity',
@@ -223,7 +248,7 @@ export const activity: ResourceDef = {
     const rows = await prisma.order.findMany({ orderBy: { createdAt: 'desc' }, take: CAP, include: { ...named, fills: { select: { realizedPnl: true, fee: true } } } });
     return rows.map((o) => ({
       id: o.id,
-      accountId: o.accountId,
+      accountId: o.accountId, model: o.account.plan.name,
       traderName: userName(o.account.user),
       market: o.market.symbol,
       side: o.side.toLowerCase(),
@@ -243,9 +268,9 @@ export const fills: ResourceDef = {
   page: 'activity',
   readOnly: true,
   load: async () => {
-    const rows = await prisma.fill.findMany({ orderBy: { createdAt: 'desc' }, take: CAP, include: { market: { select: { symbol: true } } } });
+    const rows = await prisma.fill.findMany({ orderBy: { createdAt: 'desc' }, take: CAP, include: named });
     return rows.map((f) => ({
-      id: f.id, orderId: f.orderId, accountId: f.accountId, market: f.market.symbol, side: f.side.toLowerCase(),
+      id: f.id, orderId: f.orderId, accountId: f.accountId, model: f.account.plan.name, market: f.market.symbol, side: f.side.toLowerCase(),
       price: toD(f.price).toNumber(), size: toD(f.size).toNumber(), fee: toD(f.fee).toNumber(), slippage: 0,
       // Best bid / ask of the book that was used for the fill (proof for disputes)
       bid: bookEdge(f.bookLevels, 0), ask: bookEdge(f.bookLevels, 1), mark: toD(f.price).toNumber(), filledAt: iso(f.createdAt),

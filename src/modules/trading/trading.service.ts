@@ -6,7 +6,8 @@ import { ApiError } from '../../utils/api-error';
 import { Decimal, toD } from '../../utils/decimal';
 import { recordHedgeAttempt } from '../risk/abuse.service';
 import { getBreachReview, requestBreachReview } from '../risk/breach-review.service';
-import { evaluateAccount, getPerformanceReport, getRiskStatus, listRiskEvents } from '../risk/risk.service';
+import { eligibleNetOf, evaluateAccount, getPerformanceReport, getRiskStatus, listRiskEvents } from '../risk/risk.service';
+import { rulesOf } from '../risk/account-rules';
 import { computeAccountSnapshot, presentAccountOverview } from './account-snapshot';
 import { listAccountEventsSince, recordAccountEvent } from './account-events';
 import { ACTIVE_STATUSES, cancelOrderRow, lockAccount, submitOrder, type OrderParams, type PriceInput } from './order-engine';
@@ -449,7 +450,7 @@ const RISK_NOTICES: Record<string, { title: string; body: string }> = {
   MAX_DRAWDOWN_BREACH: { title: 'Max loss limit reached', body: 'The account was breached by the max drawdown rule.' },
   FORCED_CLOSE: { title: 'Positions closed', body: 'Open positions were closed after a breach.' },
   LIQUIDATION: { title: 'Liquidation', body: 'A position was liquidated.' },
-  PROFIT_TARGET_REACHED: { title: 'Profit target reached', body: 'The challenge objective is met.' },
+  PROFIT_TARGET_REACHED: { title: 'Challenge Passed', body: 'The challenge objective is met.' },
   MANUAL_LOCK: { title: 'Account locked', body: 'The risk team locked the account.' },
   PROTECTIVE_EXIT_PENDING: { title: 'TP / SL close pending', body: 'A triggered TP / SL could not close the whole position yet.' },
 };
@@ -463,13 +464,32 @@ const PAYOUT_NOTICES: Record<string, string> = {
 };
 
 export async function listMyNotifications(userId: string, limit = 30) {
-  const accounts = await prisma.tradingAccount.findMany({ where: { userId }, include: { plan: { select: { name: true, productKey: true } } }, orderBy: { createdAt: 'desc' } });
+  const accounts = await prisma.tradingAccount.findMany({ where: { userId }, include: { plan: true }, orderBy: { createdAt: 'desc' } });
   const ids = accounts.map((a) => a.id);
   const name = (id: string) => `Account #PE-${id.slice(-4).toUpperCase()}`;
-  const [events, payouts] = await Promise.all([
+  const demoIds = new Set(accounts.filter((a) => a.plan.productKey === 'DEMO').map((a) => a.id));
+  const [events, payouts, promotions] = await Promise.all([
     prisma.riskEvent.findMany({ where: { accountId: { in: ids }, type: { in: Object.keys(RISK_NOTICES) as never[] } }, orderBy: { createdAt: 'desc' }, take: limit }),
     prisma.payout.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' }, take: limit }),
+    // In-place funded promotions (auto pass and admin pass both post this entry)
+    prisma.ledgerEntry.findMany({ where: { accountId: { in: ids }, idempotencyKey: { startsWith: 'funded:' } }, select: { accountId: true, createdAt: true } }),
   ]);
+  const promoted = new Set(promotions.map((p) => p.accountId));
+  // A demo never passes to funded: "passed" = its eligible closed net reached the target (shown at its latest fill)
+  const demoPasses = (
+    await Promise.all(
+      accounts
+        .filter((a) => demoIds.has(a.id))
+        .map(async (a) => {
+          const rules = rulesOf(a);
+          const target = rules.startingBalance.mul(rules.profitTargetPct).div(100);
+          if (target.lte(0) || !(await eligibleNetOf(prisma, a.id)).net.gte(target)) return null;
+          const last = await prisma.fill.findFirst({ where: { accountId: a.id }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+          return last ? { id: a.id, time: last.createdAt } : null;
+        }),
+    )
+  ).filter((x): x is { id: string; time: Date } => x !== null);
+  const demoName = (id: string) => `Demo #PE-${id.slice(-4).toUpperCase()}`;
   const usd = (v: Decimal.Value) => `$${toD(v).toDecimalPlaces(2).toNumber().toLocaleString('en-US')}`;
   const items = [
     ...accounts.map((a) => ({
@@ -481,14 +501,29 @@ export async function listMyNotifications(userId: string, limit = 30) {
       href: '/dashboard/accounts',
       time: a.createdAt.toISOString(),
     })),
-    ...events.map((e) => ({
-      id: `risk:${e.id}`,
-      kind: 'risk',
-      title: RISK_NOTICES[e.type].title,
-      body: `${name(e.accountId)} · ${RISK_NOTICES[e.type].body}`,
-      href: '/dashboard/accounts',
-      time: e.createdAt.toISOString(),
-    })),
+    // A promoted account's pass is listed from its promotion entry below, so its target event is not listed twice
+    ...events
+      .filter((e) => !(e.type === 'PROFIT_TARGET_REACHED' && promoted.has(e.accountId)))
+      .map((e) => {
+        const demoBreach = demoIds.has(e.accountId) && (e.type === 'DAILY_LOSS_BREACH' || e.type === 'MAX_DRAWDOWN_BREACH');
+        return {
+          id: `risk:${e.id}`,
+          kind: 'risk',
+          title: demoBreach ? 'Demo Account Breached' : RISK_NOTICES[e.type].title,
+          body: `${demoIds.has(e.accountId) ? demoName(e.accountId) : name(e.accountId)} · ${RISK_NOTICES[e.type].body}`,
+          href: '/dashboard/accounts',
+          time: e.createdAt.toISOString(),
+        };
+      }),
+    ...promotions.flatMap((p) => [
+      { id: `passed:${p.accountId}`, kind: 'account', title: 'Challenge Passed', body: `${name(p.accountId)} passed the challenge.`, href: '/dashboard/accounts', time: p.createdAt.toISOString() },
+      // 1 ms later so it lists above the pass
+      { id: `funded:${p.accountId}`, kind: 'account', title: 'Funded Stage Ready', body: `${name(p.accountId)} is now in the Funded Stage and restarts at its starting balance.`, href: '/dashboard/accounts', time: new Date(p.createdAt.getTime() + 1).toISOString() },
+    ]),
+    ...demoPasses.map((d) => ({ id: `demo-passed:${d.id}`, kind: 'account', title: 'Demo Challenge Passed', body: `${demoName(d.id)} reached its profit target (virtual money).`, href: '/dashboard/accounts', time: d.time.toISOString() })),
+    ...payouts
+      .filter((p) => p.status === 'CONFIRMED')
+      .map((p) => ({ id: `payout-cert:${p.id}`, kind: 'payout', title: 'Payout Certificate Ready', body: `Your ${usd(p.amount.toString())} payout certificate is ready.`, href: '/dashboard/payouts', time: new Date(p.updatedAt.getTime() + 1).toISOString() })),
     ...payouts.map((p) => ({
       id: `payout:${p.id}:${p.status}`,
       kind: 'payout',

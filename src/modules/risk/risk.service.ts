@@ -896,16 +896,24 @@ export async function getRiskStatus(accountId: string) {
   // usage.bindingRule = the effective-floor rule, the same value as bindingRule (QA 01)
   const usage = riskUsage({ dailyLoss: r.dailyLoss, dailyAllowance: r.dailyAllowance, drawdown: r.drawdown, drawdownLimit: r.drawdownLimit, effectiveRule: r.bindingRule });
 
-  const [totals, wins, losses, tradingDays] = await Promise.all([
-    prisma.fill.aggregate({ where: { accountId }, _sum: { realizedPnl: true, fee: true }, _count: { _all: true } }),
-    prisma.fill.count({ where: { accountId, realizedPnl: { gt: 0 } } }),
-    prisma.fill.count({ where: { accountId, realizedPnl: { lt: 0 } } }),
+  // Performance is per stage: a funded account counts only what happened after its in-place promotion (the
+  // `funded:<id>:initial` ledger entry), so challenge profits never show as funded-stage performance.
+  const stageStart =
+    account.stage === 'FUNDED' ? ((await prisma.ledgerEntry.findUnique({ where: { idempotencyKey: `funded:${accountId}:initial` }, select: { createdAt: true } }))?.createdAt ?? null) : null;
+  const sinceFill = stageStart ? { createdAt: { gte: stageStart } } : {};
+  const [totals, wins, losses, tradingDays, fundingTotal] = await Promise.all([
+    prisma.fill.aggregate({ where: { accountId, ...sinceFill }, _sum: { realizedPnl: true, fee: true }, _count: { _all: true } }),
+    prisma.fill.count({ where: { accountId, ...sinceFill, realizedPnl: { gt: 0 } } }),
+    prisma.fill.count({ where: { accountId, ...sinceFill, realizedPnl: { lt: 0 } } }),
     countTradingDays(prisma, accountId),
+    // Booked (applied) funding only; signed: negative = paid, positive = received
+    prisma.fundingPayment.aggregate({ where: { accountId, appliedAt: stageStart ? { gte: stageStart } : { not: null } }, _sum: { amount: true } }),
   ]);
   const breachEvent = account.status === 'BREACHED' || account.status === 'DISABLED' ? await latestBreachEvent(accountId) : null;
   const breachReview = breachEvent ? await prisma.breachReview.findUnique({ where: { riskEventId: breachEvent.id }, select: { id: true, status: true, requestedAt: true } }) : null;
   const realized = toD(totals._sum.realizedPnl ?? 0);
   const fees = toD(totals._sum.fee ?? 0);
+  const funding = toD(fundingTotal._sum.amount ?? 0);
   const closes = wins + losses;
 
   return {
@@ -1005,7 +1013,11 @@ export async function getRiskStatus(accountId: string) {
       fills: totals._count._all,
       realizedPnl: realized.toString(),
       fees: fees.toString(),
-      netRealizedPnl: realized.minus(fees).toString(),
+      netFunding: funding.toString(),
+      // Net Realized P&L = gross realized trading PnL - all booked trading fees + signed net booked funding.
+      // Read from fills and funding rows only: floating PnL stays separate, and payouts (ledger entries) never change it.
+      netRealizedPnl: realized.minus(fees).plus(funding).toString(),
+      stageStartedAt: stageStart?.toISOString() ?? null,
       winningCloses: wins,
       losingCloses: losses,
       winRatePct: closes > 0 ? new Decimal(wins).div(closes).mul(100).toFixed(2) : null,

@@ -114,6 +114,8 @@ async function main() {
           dailyLossPct: 5,
           maxDrawdownPct: 10,
           maxLeverage: 20,
+          // Not for sale: only the four checkout products are sold (kept for the local test challenge)
+          isActive: false,
         },
       });
     }

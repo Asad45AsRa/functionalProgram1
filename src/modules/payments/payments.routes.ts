@@ -8,7 +8,8 @@ import { ApiError } from '../../utils/api-error';
 import { parse } from '../../utils/validate';
 import { verifyPlisioSignature } from './plisio.client';
 import * as service from './payments.service';
-import { CUSTOM_MULTIPLIER_RANGE, CUSTOM_OPTIONS, FEE_STEP, MAX_ACTIVE_CAPITAL, MAX_ACCOUNT_SIZE, PAYMENT_MAX, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, maxFeeFor, quote } from './checkout-products';
+import { loadProducts } from './product-config';
+import { CUSTOM_OPTIONS, FEE_STEP, MAX_ACTIVE_CAPITAL, MAX_ACCOUNT_SIZE, PAYMENT_MAX, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, customRange, maxFeeFor, quote } from './checkout-products';
 
 const productBody = z.object({
   product: z.enum(PRODUCT_KEYS as [string, ...string[]]).transform((v) => v as (typeof PRODUCT_KEYS)[number]),
@@ -20,6 +21,10 @@ const productBody = z.object({
 });
 
 export async function paymentRoutes(app: FastifyInstance) {
+  // Admin product changes apply at once (also with several server instances)
+  app.addHook('onReady', loadProducts);
+  app.addHook('preHandler', loadProducts);
+
   // Public: the products that can be bought now (disabled ones are left out), fee range / step, limits, Capital Your Way options
   app.get('/products', async () => ({
     payment: { min: PAYMENT_MIN, max: PAYMENT_MAX, step: FEE_STEP, currency: 'USD', wholeDollars: FEE_STEP === 1 },
@@ -31,9 +36,10 @@ export async function paymentRoutes(app: FastifyInstance) {
         key: p.key,
         version: p.version,
         name: p.name,
-        multiplier: p.key === 'CUSTOM' ? CUSTOM_MULTIPLIER_RANGE : p.multiplier,
+        multiplier: p.key === 'CUSTOM' ? customRange() : p.multiplier,
+        baseMultiplier: p.multiplier,
         // Highest fee that stays inside the account ceiling (Capital Your Way: it depends on the choices, the quote returns it)
-        maxFee: p.key === 'CUSTOM' ? { min: maxFeeFor(CUSTOM_MULTIPLIER_RANGE.max), max: maxFeeFor(CUSTOM_MULTIPLIER_RANGE.min) } : maxFeeFor(p.multiplier),
+        maxFee: p.key === 'CUSTOM' ? { min: maxFeeFor(customRange().max, p.maxAccountSize), max: maxFeeFor(customRange().min, p.maxAccountSize) } : maxFeeFor(p.multiplier, p.maxAccountSize),
         challenge: p.challenge,
         stage: p.challenge ? 'CHALLENGE' : 'FUNDED',
         rules: { profitTargetPct: p.profitTargetPct, dailyLossPct: p.dailyLossPct, maxDrawdownPct: p.maxDrawdownPct, profitSplitPct: p.profitSplitPct, minTradingDays: 0 },

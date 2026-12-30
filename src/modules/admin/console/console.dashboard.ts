@@ -1,4 +1,7 @@
 import type { Prisma } from '@prisma/client';
+import { PRODUCTS, PRODUCT_KEYS, type ProductSnapshot } from '../../payments/checkout-products';
+import { loadProducts } from '../../payments/product-config';
+import { productPlan } from '../../payments/payments.service';
 import { assertAccountSize } from '../../payments/checkout-products';
 import { prisma } from '../../../config/prisma';
 import { ApiError } from '../../../utils/api-error';
@@ -257,13 +260,14 @@ export async function accountBreach(accountId: string) {
 }
 
 export async function planImpact(planId: string) {
-  const plan = await prisma.plan.findUnique({ where: { id: planId } });
-  if (!plan) throw ApiError.notFound('Plan not found.');
-  const active = await prisma.tradingAccount.count({ where: { planId, status: 'ACTIVE' } });
+  const key = PRODUCT_KEYS.find((k) => k === planId);
+  const plan = key ? await prisma.plan.findFirst({ where: { productKey: key }, orderBy: { productVersion: 'desc' } }) : await prisma.plan.findUnique({ where: { id: planId } });
+  if (!plan && !key) throw ApiError.notFound('Plan not found.');
+  const active = await prisma.tradingAccount.count({ where: { ...(key ? { plan: { productKey: key } } : { planId }), status: 'ACTIVE' } });
   return { items: [
     { label: 'Active accounts on this plan', ok: true, detail: String(active) },
     { label: 'Accounts changed by an edit', ok: true, detail: '0. Each account keeps its own rules snapshot. A rule change creates a new plan version for new purchases.' },
-    { label: 'Current rules version', ok: true, detail: `v${plan.ruleVersion}` },
+    { label: 'Current rules version', ok: true, detail: `v${key ? PRODUCTS[key].version : plan!.ruleVersion}` },
   ] };
 }
 
@@ -341,7 +345,12 @@ export async function issueAccount(actor: Actor, body: Row) {
   must(matches.length <= 1, 'More than one trader has that name. Use the email or id.', 400);
   const trader = matches[0];
   must(!!trader, 'Choose an existing trader (id, email or username).', 400);
-  const plan = await prisma.plan.findUnique({ where: { id: String(body.planId ?? '') } });
+  await loadProducts();
+  const key = PRODUCT_KEYS.find((k) => k === body.planId);
+  const product = key ? PRODUCTS[key] : null;
+  const plan = product
+    ? await productPlan({ product: product.key, version: product.version, name: product.name, maxLeverage: product.maxLeverage, grossExposureMultiple: product.grossExposureMultiple } as ProductSnapshot)
+    : await prisma.plan.findUnique({ where: { id: String(body.planId ?? '') } });
   must(!!plan && plan.isActive, 'Choose an active plan.', 400);
   // Capital typed by the admin. Required for plans that have no fixed size ($0).
   const capital = Number(body.capital ?? 0);

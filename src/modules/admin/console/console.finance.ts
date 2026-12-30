@@ -7,7 +7,8 @@ import { toD } from '../../../utils/decimal';
 import { audit } from '../../audit/audit.service';
 import { reverseCommissionForPurchase } from '../../affiliates/affiliates.service';
 import { syncPurchaseWithPlisio } from '../../payments/payments.service';
-import { updatePlanVersioned } from '../../plans/plan-versioning';
+import { PRODUCTS, PRODUCT_KEYS, type ProductKey } from '../../payments/checkout-products';
+import { loadProducts, saveProduct } from '../../payments/product-config';
 import { approvePayout, confirmPayout, markPayoutSent, rejectPayout } from '../../payouts/payouts.service';
 import { getSetting } from '../../settings/settings.service';
 import { loadSections } from './console.settings';
@@ -225,68 +226,41 @@ export const approvals: ResourceDef = {
 
 // ------------------------------ Challenge plans ----------------------------
 
-// Console-only plan fields (fees, exposure, custom choices, payout terms). The trading engine does not read them yet;
-// the core rules (size, price, targets, drawdown, leverage) are real columns of the Plan table.
-const PLAN_META_KEYS = ['planType', 'challengeRequired', 'takerFeePct', 'makerFeePct', 'maxExposurePct', 'holdHours', 'multiplierMin', 'multiplierMax', 'paymentMin', 'paymentMax', 'profitTargetOptions', 'dailyLossOptions', 'maxLossOptions', 'profitSplitOptions', 'payoutMin', 'payoutCycle'];
-const planMetaOf = (b: Row): Row => Object.fromEntries(PLAN_META_KEYS.filter((k) => b[k] !== undefined).map((k) => [k, b[k]]));
-async function savePlanMeta(planId: string, b: Row) {
-  const meta = planMetaOf(b);
-  if (Object.keys(meta).length === 0) return;
-  await prisma.adminRecord.upsert({ where: { resource_ref: { resource: 'plan-meta', ref: planId } }, create: { resource: 'plan-meta', ref: planId, data: meta as Prisma.InputJsonObject }, update: { data: meta as Prisma.InputJsonObject, version: { increment: 1 } } });
-}
-const planRow = (p: Awaited<ReturnType<typeof prisma.plan.findFirstOrThrow>>, split: number, meta: Row = {}): Row => ({
-  id: p.id, name: p.name, capital: toD(p.accountSize).toNumber(), price: toD(p.price).toNumber(),
-  multiplier: toD(p.price).gt(0) ? round2(toD(p.accountSize).div(toD(p.price)).toNumber()) : 0,
-  planType: p.productKey === 'CUSTOM' ? 'custom' : 'fixed', challengeRequired: p.productKey === 'INSTANT' ? 'no' : 'yes',
-  drawdownType: p.drawdownType.toLowerCase(), dailyLossMethod: p.dailyLossMethod === 'EQUITY_BASED' ? 'equity-based' : 'balance-based',
-  takerFeePct: '', makerFeePct: '', maxExposurePct: p.grossExposureMultiple * 100, holdHours: '',
-  multiplierMin: 0, multiplierMax: 0, paymentMin: 0, paymentMax: 0,
-  profitTarget: toD(p.profitTargetPct).toNumber(), dailyLoss: toD(p.dailyLossPct).toNumber(), maxLoss: toD(p.maxDrawdownPct).toNumber(),
-  profitSplit: split, minDays: p.minTradingDays, maxLeverage: p.maxLeverage,
-  profitTargetOptions: '', dailyLossOptions: '', maxLossOptions: '', profitSplitOptions: '', payoutMin: '', payoutCycle: 'On demand',
-  status: p.isActive ? 'active' : 'inactive', planVersion: p.ruleVersion, version: p.ruleVersion,
-  ...meta,
-});
-
-// Console plan fields -> Plan columns (only the fields the console sent)
-function planPatch(b: Row): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  const num = (k: string, to: string, text = true) => { if (b[k] !== undefined && b[k] !== '') out[to] = text ? String(b[k]) : Number(b[k]); };
-  if (b.name !== undefined) out.name = String(b.name);
-  num('capital', 'accountSize'); num('price', 'price'); num('profitTarget', 'profitTargetPct'); num('dailyLoss', 'dailyLossPct'); num('maxLoss', 'maxDrawdownPct');
-  num('minDays', 'minTradingDays', false); num('maxLeverage', 'maxLeverage', false);
-  if (b.drawdownType === 'trailing' || b.drawdownType === 'static') out.drawdownType = b.drawdownType === 'trailing' ? 'TRAILING' : 'STATIC';
-  if (b.dailyLossMethod === 'equity-based' || b.dailyLossMethod === 'balance-based') out.dailyLossMethod = b.dailyLossMethod === 'equity-based' ? 'EQUITY_BASED' : 'BALANCE_BASED';
-  if (b.status !== undefined) out.isActive = b.status === 'active';
-  return out;
-}
+// Only the four checkout products are listed; they cannot be added or deleted.
+const planRow = (key: ProductKey): Row => {
+  const p = PRODUCTS[key];
+  const custom = key === 'CUSTOM';
+  return {
+    id: key, name: p.name, planType: custom ? 'custom' : 'fixed', challengeRequired: p.challenge ? 'yes' : 'no',
+    // 0: the size is chosen per purchase (Account Issuance then asks for the capital)
+    capital: 0,
+    multiplier: p.multiplier, multiplierMin: custom ? p.multiplierMin : 0, multiplierMax: custom ? p.multiplierMax : 0,
+    maxAccountSize: p.maxAccountSize, profitTarget: p.profitTargetPct, dailyLoss: p.dailyLossPct, maxLoss: p.maxDrawdownPct,
+    profitSplit: p.profitSplitPct, maxLeverage: p.maxLeverage, maxExposurePct: p.grossExposureMultiple * 100,
+    status: p.enabled ? 'active' : 'disabled', planVersion: p.version, version: p.version,
+  };
+};
+const productKeyOf = (id: string) => PRODUCT_KEYS.find((k) => k === id);
 
 export const plans: ResourceDef = {
   page: 'plans',
   noDelete: true,
   load: async () => {
-    const split = Number((await getSetting('payout')).profitSplitPct);
-    const metas = new Map((await store.list('plan-meta')).map((m) => [String(m.id), m]));
-    return (await prisma.plan.findMany({ where: { isActive: true }, orderBy: { accountSize: 'asc' } })).map((p) => planRow(p, split, planMetaOf(metas.get(p.id) ?? {})));
+    await loadProducts();
+    return PRODUCT_KEYS.map(planRow);
   },
   get: async (id) => {
-    const p = await prisma.plan.findUnique({ where: { id } });
-    return p ? planRow(p, Number((await getSetting('payout')).profitSplitPct), planMetaOf((await store.find('plan-meta', id)) ?? {})) : null;
-  },
-  create: async (b, a) => {
-    must(String(b.name ?? '').trim().length > 0 && Number(b.capital) > 0 && Number(b.price) > 0, 'Enter a name, a capital and a price.', 400);
-    const p = await prisma.plan.create({ data: { name: String(b.name), accountSize: String(b.capital), price: String(b.price), profitTargetPct: String(b.profitTarget ?? 8), dailyLossPct: String(b.dailyLoss ?? 4), maxDrawdownPct: String(b.maxLoss ?? 7), maxLeverage: Number(b.maxLeverage ?? 20), minTradingDays: Number(b.minDays ?? 0), ...(planPatch(b) as object) } });
-    await savePlanMeta(p.id, b);
-    await audit({ actorId: a.id, action: 'plan.created', entity: 'Plan', entityId: p.id });
-    return planRow(p, Number((await getSetting('payout')).profitSplitPct), planMetaOf(b));
+    await loadProducts();
+    const key = productKeyOf(id);
+    return key ? planRow(key) : null;
   },
   patch: async (id, b, a) => {
-    // A rule change on a plan that accounts or purchases already use creates a NEW rule version (existing accounts keep their rules)
-    const r = await updatePlanVersioned(id, planPatch(b));
-    // A new rule version is a new Plan row: the console-only fields follow it
-    await savePlanMeta(r.plan.id, { ...planMetaOf((await store.find('plan-meta', id)) ?? {}), ...b });
-    await audit({ actorId: a.id, action: r.versioned ? 'plan.versioned' : 'plan.updated', entity: 'Plan', entityId: r.plan.id });
-    return planRow(r.plan, Number((await getSetting('payout')).profitSplitPct), planMetaOf((await store.find('plan-meta', r.plan.id)) ?? {}));
+    const key = productKeyOf(id);
+    must(!!key, 'Unknown plan.', 404);
+    must(b.ifVersion === undefined || Number(b.ifVersion) === PRODUCTS[key!].version, 'Someone else changed this plan. Reload and try again.', 409);
+    await saveProduct(key!, b);
+    await audit({ actorId: a.id, action: 'plan.updated', entity: 'Plan', entityId: key! });
+    return planRow(key!);
   },
 };
 

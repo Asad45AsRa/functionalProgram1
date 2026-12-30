@@ -51,6 +51,11 @@ export interface Product extends ProductRules {
   challenge: boolean;
   grossExposureMultiple: number;
   maxLeverage: number;
+  // Largest account this product sells (admin setting)
+  maxAccountSize?: number;
+  // Capital Your Way only: allowed multiplier range (admin setting)
+  multiplierMin?: number;
+  multiplierMax?: number;
 }
 
 export const PRODUCTS: Record<ProductKey, Product> = {
@@ -79,15 +84,20 @@ const FACTORS = {
   profitSplitPct: { 80: 1, 85: 0.9, 90: 0.8 },
 } as Record<keyof ProductRules, Record<number, number>>;
 
+export function customRange() {
+  return { min: PRODUCTS.CUSTOM.multiplierMin ?? CUSTOM_MULTIPLIER_RANGE.min, max: PRODUCTS.CUSTOM.multiplierMax ?? CUSTOM_MULTIPLIER_RANGE.max };
+}
+
 export function customMultiplier(c: ProductRules) {
   const f = (Object.keys(FACTORS) as (keyof ProductRules)[]).reduce((m, k) => m * FACTORS[k][c[k]], 1);
   const raw = Math.round((PRODUCTS.CUSTOM.multiplier * f) / 5) * 5;
-  return Math.min(CUSTOM_MULTIPLIER_RANGE.max, Math.max(CUSTOM_MULTIPLIER_RANGE.min, raw));
+  const { min, max } = customRange();
+  return Math.min(max, Math.max(min, raw));
 }
 
 /** Largest fee that keeps the account at or under MAX_ACCOUNT_SIZE for this multiplier, on the fee step. */
-export function maxFeeFor(multiplier: number) {
-  const bySize = Math.floor(MAX_ACCOUNT_SIZE / multiplier / FEE_STEP) * FEE_STEP;
+export function maxFeeFor(multiplier: number, maxSize: number = MAX_ACCOUNT_SIZE) {
+  const bySize = Math.floor(maxSize / multiplier / FEE_STEP) * FEE_STEP;
   return Math.min(PAYMENT_MAX, bySize);
 }
 
@@ -122,13 +132,13 @@ export function validateAmount(amount: number) {
 }
 
 /** Refuses an account above the per-account ceiling (never shrinks it silently). Shared by every provisioning path. */
-export function assertAccountSize(size: number, multiplier?: number) {
+export function assertAccountSize(size: number, multiplier?: number, maxSize: number = MAX_ACCOUNT_SIZE) {
   if (!(size > 0)) throw ApiError.unprocessable('INVALID_ACCOUNT_SIZE', 'The account size must be greater than 0');
-  if (size > MAX_ACCOUNT_SIZE) {
-    throw ApiError.unprocessable('ACCOUNT_SIZE_LIMIT', `Accounts are limited to $${MAX_ACCOUNT_SIZE.toLocaleString('en-US')}${multiplier ? `: the highest fee for this choice is $${maxFeeFor(multiplier)}` : ''}`, {
-      maxAccountSize: MAX_ACCOUNT_SIZE,
+  if (size > maxSize) {
+    throw ApiError.unprocessable('ACCOUNT_SIZE_LIMIT', `Accounts are limited to $${maxSize.toLocaleString('en-US')}${multiplier ? `: the highest fee for this choice is $${maxFeeFor(multiplier, maxSize)}` : ''}`, {
+      maxAccountSize: maxSize,
       requested: size,
-      ...(multiplier ? { maxFee: maxFeeFor(multiplier) } : {}),
+      ...(multiplier ? { maxFee: maxFeeFor(multiplier, maxSize) } : {}),
     });
   }
 }
@@ -144,6 +154,8 @@ export interface ProductSnapshot {
   fee: number;
   multiplier: number;
   accountSize: number;
+  // Ceiling in force when quoted (older snapshots have none)
+  maxAccountSize?: number;
   stage: 'CHALLENGE' | 'FUNDED';
   profitTargetPct: number;
   dailyLossPct: number;
@@ -181,7 +193,8 @@ export function quote(product: ProductKey, amount: number, custom?: Partial<Prod
   const rules: ProductRules = product === 'CUSTOM' ? validateCustom(custom) : { profitTargetPct: p.profitTargetPct, dailyLossPct: p.dailyLossPct, maxDrawdownPct: p.maxDrawdownPct, profitSplitPct: p.profitSplitPct };
   const multiplier = product === 'CUSTOM' ? customMultiplier(rules) : p.multiplier;
   const fundingAmount = amount * multiplier;
-  assertAccountSize(fundingAmount, multiplier);
+  const maxSize = p.maxAccountSize ?? MAX_ACCOUNT_SIZE;
+  assertAccountSize(fundingAmount, multiplier, maxSize);
   const stage = p.challenge ? 'CHALLENGE' : 'FUNDED';
   return {
     product,
@@ -193,7 +206,7 @@ export function quote(product: ProductKey, amount: number, custom?: Partial<Prod
     challenge: p.challenge,
     stage,
     rules: { ...rules, minTradingDays: 0, payoutFrequency: 'One payout every 24 hours, $20 minimum' },
-    limits: { minFee: PAYMENT_MIN, maxFee: maxFeeFor(multiplier), feeStep: FEE_STEP, maxAccountSize: MAX_ACCOUNT_SIZE },
+    limits: { minFee: PAYMENT_MIN, maxFee: maxFeeFor(multiplier, maxSize), feeStep: FEE_STEP, maxAccountSize: maxSize },
     initialDailyFloor: Math.round(fundingAmount * (100 - rules.dailyLossPct)) / 100,
     staticFloor: Math.round(fundingAmount * (100 - rules.maxDrawdownPct)) / 100,
     snapshot: {
@@ -203,6 +216,7 @@ export function quote(product: ProductKey, amount: number, custom?: Partial<Prod
       fee: amount,
       multiplier,
       accountSize: fundingAmount,
+      maxAccountSize: maxSize,
       stage,
       // A funded-at-once account has no evaluation target
       profitTargetPct: p.challenge ? rules.profitTargetPct : 0,
@@ -218,7 +232,7 @@ export function quote(product: ProductKey, amount: number, custom?: Partial<Prod
 
 /** What activation creates from a purchase's frozen snapshot (pure, so the version guarantee is testable). */
 export function provisioningFrom(s: ProductSnapshot) {
-  assertAccountSize(s.accountSize);
+  assertAccountSize(s.accountSize, undefined, s.maxAccountSize);
   return {
     size: s.accountSize,
     stage: s.stage,

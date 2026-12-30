@@ -218,7 +218,7 @@ export async function grantTestChallenge(userId: string) {
   });
   if (existing) return { account: existing, created: false };
 
-  const plan = await prisma.plan.findFirst({ where: { accountSize: TEST_CHALLENGE_SIZE, isActive: true } });
+  const plan = await prisma.plan.findFirst({ where: { accountSize: TEST_CHALLENGE_SIZE } });
   if (!plan) throw ApiError.notFound(`No active $${TEST_CHALLENGE_SIZE / 1000}K plan to create a test challenge from`);
 
   // A $0 purchase marks the account as a test challenge (and keeps purchaseId unique per account)

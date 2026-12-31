@@ -38,6 +38,8 @@ export async function adminAffiliateRoutes(app: FastifyInstance) {
         email: z.string().trim().toLowerCase().email().max(254),
         code: z.string().trim().min(3).max(20),
         commission: pct.nullable().optional(),
+        recurring: pct.nullable().optional(),
+        level: z.enum(AFFILIATE_LEVELS).nullable().optional(),
         holdDays: z.number().int().min(0).max(365).nullable().optional(),
         status: z.enum(['active', 'suspended']).optional(),
       }),

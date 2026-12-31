@@ -187,6 +187,8 @@ export interface CreateAffiliateInput {
   email: string;
   code: string;
   commission?: number | null;
+  recurring?: number | null;
+  level?: AffiliateLevelName | null;
   holdDays?: number | null;
   status?: 'active' | 'suspended';
 }
@@ -204,8 +206,9 @@ export async function createAffiliate(input: CreateAffiliateInput, actorId: stri
   if (taken && taken.id !== existing?.id) throw ApiError.conflict('This referral code is already taken');
 
   const config = await getAffiliateConfig();
-  const standard = config.levels[0];
+  const standard = config.levels.find((l) => l.level === input.level) ?? config.levels[0];
   const commissionPctOverride = pctOverride(input.commission, standard.commissionPct);
+  const recurringPctOverride = pctOverride(input.recurring, standard.recurringPct);
   const holdDays = input.holdDays == null || input.holdDays === config.holdDays ? null : input.holdDays;
 
   const id = await prisma.$transaction(async (tx) => {
@@ -223,12 +226,16 @@ export async function createAffiliate(input: CreateAffiliateInput, actorId: stri
         status: input.status === 'suspended' ? 'SUSPENDED' : 'ACTIVE',
         suspendedAt: input.status === 'suspended' ? new Date() : null,
         commissionPctOverride: commissionPctOverride?.toFixed() ?? null,
+        recurringPctOverride: recurringPctOverride?.toFixed() ?? null,
+        levelOverride: input.level ?? null,
         holdDays,
       },
       update: {
         name: input.name.trim(),
         status: input.status === 'suspended' ? 'SUSPENDED' : 'ACTIVE',
         ...(commissionPctOverride !== undefined ? { commissionPctOverride: commissionPctOverride?.toFixed() ?? null } : {}),
+        ...(recurringPctOverride !== undefined ? { recurringPctOverride: recurringPctOverride?.toFixed() ?? null } : {}),
+        ...(input.level !== undefined ? { levelOverride: input.level } : {}),
         holdDays,
         version: { increment: 1 },
       },
@@ -236,6 +243,8 @@ export async function createAffiliate(input: CreateAffiliateInput, actorId: stri
     await audit({ actorId, action: 'affiliate.created', entity: 'Affiliate', entityId: user.id, metadata: { email, code, existingUser: !!existing } }, tx);
     return user.id;
   });
+  // Unlock the certificates / giveaways of a level the admin picked
+  if (input.level) await syncAchievements(prisma, id);
   // Partnership email for a newly added, active affiliate
   if (input.status !== 'suspended' && !existing?.portals.includes('AFFILIATE')) {
     void sendEmail({ to: email, ...emailTemplates.partnerInvite(input.name.trim()) });

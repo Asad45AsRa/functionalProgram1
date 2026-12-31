@@ -41,7 +41,7 @@ describe('checkout API contract (OpenAPI)', () => {
     expect(keys(q)).toEqual([...(schema('CheckoutQuote').required ?? [])].sort());
     expect(keys(q.snapshot)).toEqual([...(schema('ProductSnapshot').required ?? [])].sort());
     expect(q.fundingAmount).toBe(7500);
-    expect(q.limits).toEqual({ minFee: 25, maxFee: 1739, feeStep: 1, maxAccountSize: 200_000 });
+    expect(q.limits).toEqual({ minFee: 25, maxFee: 2666, feeStep: 1, maxAccountSize: 200_000 });
   });
 
   it('documented 422 codes are the ones returned', async () => {

@@ -20,9 +20,10 @@ describe('checkout products', () => {
     expect(i.snapshot.profitTargetPct).toBe(0);
   });
 
-  it('accepts any whole dollar from $25 to $1,500 only', () => {
+  it('accepts any whole dollar from $25 up to the account limit', () => {
     expect(quote('ELITE', 583).fundingAmount).toBe(67_045);
-    for (const bad of [24, 1501, 25.5, Number.NaN]) expect(() => quote('ELITE', bad)).toThrow(/whole dollar/);
+    for (const bad of [24, 25.5, Number.NaN]) expect(() => quote('ELITE', bad)).toThrow(/whole dollar/);
+    expect(() => quote('ELITE', 1740)).toThrow(/limited/);
   });
 
   it('Capital Your Way: default choices = 115x, range kept inside 35-215x, invalid choices refused', () => {
@@ -47,9 +48,9 @@ describe('CHK-01 account ceiling', () => {
     expect(() => quote('CUSTOM', 931, top)).toThrow(/highest fee for this choice is \$930/);
     expect(() => quote('CUSTOM', 1500, top)).toThrow(/ACCOUNT|limited/);
   });
-  it('fixed products below the ceiling keep the full $1,500 range', () => {
-    expect(maxFeeFor(115)).toBe(1500);
-    expect(quote('ELITE', 1500).limits.maxFee).toBe(1500);
+  it('the highest fee follows the account ceiling', () => {
+    expect(maxFeeFor(115)).toBe(1739);
+    expect(quote('ELITE', 1500).limits.maxFee).toBe(1739);
   });
 });
 

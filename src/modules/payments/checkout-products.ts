@@ -18,7 +18,6 @@ import { ApiError } from '../../utils/api-error';
 // =====================================================================
 
 export const PAYMENT_MIN = 25;
-export const PAYMENT_MAX = 1500;
 // Fee increment in dollars (owner decision CHK-04: 1 = any whole dollar, 5 = $25, $30, $35 ...)
 export const FEE_STEP = 1;
 // No account may start above this size, whatever the fee and multiplier (CHK-01)
@@ -98,7 +97,7 @@ export function customMultiplier(c: ProductRules) {
 /** Largest fee that keeps the account at or under MAX_ACCOUNT_SIZE for this multiplier, on the fee step. */
 export function maxFeeFor(multiplier: number, maxSize: number = MAX_ACCOUNT_SIZE) {
   const bySize = Math.floor(maxSize / multiplier / FEE_STEP) * FEE_STEP;
-  return Math.min(PAYMENT_MAX, bySize);
+  return bySize;
 }
 
 /** Checks the Capital Your Way choices; refuses values outside the offered options. */
@@ -120,13 +119,13 @@ export function validateCustom(c: Partial<ProductRules> | undefined): ProductRul
 }
 
 export function validateAmount(amount: number) {
-  if (!Number.isInteger(amount) || amount < PAYMENT_MIN || amount > PAYMENT_MAX || (amount - PAYMENT_MIN) % FEE_STEP !== 0) {
+  if (!Number.isInteger(amount) || amount < PAYMENT_MIN || (amount - PAYMENT_MIN) % FEE_STEP !== 0) {
     throw ApiError.unprocessable(
       'INVALID_AMOUNT',
       FEE_STEP === 1
-        ? `Payment must be a whole dollar amount from $${PAYMENT_MIN} to $${PAYMENT_MAX}`
-        : `Payment must be from $${PAYMENT_MIN} to $${PAYMENT_MAX} in steps of $${FEE_STEP}`,
-      { min: PAYMENT_MIN, max: PAYMENT_MAX, step: FEE_STEP },
+        ? `Payment must be a whole dollar amount of at least $${PAYMENT_MIN}`
+        : `Payment must be at least $${PAYMENT_MIN} in steps of $${FEE_STEP}`,
+      { min: PAYMENT_MIN, step: FEE_STEP },
     );
   }
 }

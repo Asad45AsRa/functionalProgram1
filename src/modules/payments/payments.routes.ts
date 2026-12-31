@@ -11,7 +11,7 @@ import { verifyPlisioSignature } from './plisio.client';
 import * as service from './payments.service';
 import { resolveDiscount } from './discounts';
 import { loadProducts } from './product-config';
-import { CUSTOM_OPTIONS, FEE_STEP, MAX_ACTIVE_CAPITAL, MAX_ACCOUNT_SIZE, PAYMENT_MAX, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, customRange, maxFeeFor, quote } from './checkout-products';
+import { CUSTOM_OPTIONS, FEE_STEP, MAX_ACTIVE_CAPITAL, MAX_ACCOUNT_SIZE, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, customRange, maxFeeFor, quote } from './checkout-products';
 
 const productBody = z.object({
   product: z.enum(PRODUCT_KEYS as [string, ...string[]]).transform((v) => v as (typeof PRODUCT_KEYS)[number]),
@@ -33,7 +33,7 @@ export async function paymentRoutes(app: FastifyInstance) {
 
   // Public: the products that can be bought now (disabled ones are left out), fee range / step, limits, Capital Your Way options
   app.get('/products', async () => ({
-    payment: { min: PAYMENT_MIN, max: PAYMENT_MAX, step: FEE_STEP, currency: 'USD', wholeDollars: FEE_STEP === 1 },
+    payment: { min: PAYMENT_MIN, max: Math.max(...PRODUCT_KEYS.map((k) => maxFeeFor(k === 'CUSTOM' ? customRange().min : PRODUCTS[k].multiplier, PRODUCTS[k].maxAccountSize))), step: FEE_STEP, currency: 'USD', wholeDollars: FEE_STEP === 1 },
     maxAccountSize: MAX_ACCOUNT_SIZE,
     instantFundedCap: MAX_ACTIVE_CAPITAL,
     products: Object.values(PRODUCTS)

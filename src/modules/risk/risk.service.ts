@@ -287,7 +287,13 @@ async function passChallenge(tx: Tx, account: AccountWithPlan, result: RiskResul
   // Exactly one stage transition: an account that is already funded is left as it is
   if (account.stage === 'FUNDED') return accountId;
 
-  const fundedAccountId = await moveToFundedStage(tx, account, 'Funded stage activation');
+  // A free demo has only the challenge phase: it ends PASSED and never moves to a funded stage
+  const isDemo = account.plan.productKey === 'DEMO';
+  if (isDemo) {
+    await cancelActiveOrders(tx, accountId, 'DEMO_PASSED');
+    await tx.tradingAccount.update({ where: { id: accountId }, data: { status: 'PASSED', statusReason: 'Demo profit target reached' } });
+  }
+  const fundedAccountId = isDemo ? accountId : await moveToFundedStage(tx, account, 'Funded stage activation');
 
   const details: Prisma.InputJsonObject = {
     ...evidenceOf(account, result, snapshot),
@@ -368,8 +374,8 @@ async function enforceInTx(tx: Tx, accountId: string): Promise<Outcome[]> {
     }
 
     // 3) Evaluation target (eligible closed net, no minimum trading days). Never while a funding debit is due but not booked.
-    // A free demo shows its target progress but never passes to a funded account
-    if (round === 0 && result.targetEnabled && account.plan.productKey !== 'DEMO' && snapshot.equity.gte(result.targetBalance) && snapshot.liabilities.lte(0)) {
+    // A free demo passes too, but ends there (PASSED, no funded stage: passChallenge)
+    if (round === 0 && result.targetEnabled && snapshot.equity.gte(result.targetBalance) && snapshot.liabilities.lte(0)) {
       const exitFees = await estimateExitFees(tx, snapshot);
       const eligible = await eligibleNetOf(tx, accountId);
       // Projection: closed eligible net + floating PnL - the exit fees of closing everything now

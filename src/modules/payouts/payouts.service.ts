@@ -5,7 +5,8 @@ import { prisma, txLimits } from '../../config/prisma';
 import { ApiError } from '../../utils/api-error';
 import { sha256 } from '../../utils/crypto';
 import { Decimal, toD, ZERO } from '../../utils/decimal';
-import { emailTemplates, sendEmail } from '../../services/email.service';
+import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
+import { renderPayoutCertificate } from '../../services/payout-certificate';
 import { audit } from '../audit/audit.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
 import { evaluateAccount, eligibleNetOf, rebaseDailyFloorForPayout } from '../risk/risk.service';
@@ -282,7 +283,36 @@ export async function approvePayout(id: string, adminId: string) {
     }
     await audit({ actorId: adminId, action: 'payout.approved', entity: 'Payout', entityId: id }, tx);
   });
-  await sendEmail({ to: payout.user.email, ...emailTemplates.payoutUpdate('APPROVED', payout.amount.toString()) });
+  await sendApprovedCertificateEmail(payout);
+}
+
+// Approval email carrying the payout certificate PNG (inline + attached). Falls back to the plain status email.
+async function sendApprovedCertificateEmail(payout: Awaited<ReturnType<typeof loadPayout>>) {
+  const to = payout.user.email;
+  const amount = toD(payout.traderShare ?? payout.amount).toNumber();
+  try {
+    const account = await prisma.tradingAccount.findUnique({ where: { id: payout.accountId }, select: { startingBalance: true } });
+    const size = account ? Number(account.startingBalance) : 0;
+    const png = await renderPayoutCertificate({
+      amount,
+      accountLabel: `Account ${accountLabel(payout.accountId)}${size ? ` · $${size >= 1000 ? `${+(size / 1000).toFixed(1)}K` : size} account` : ''}`,
+      name: payout.user.username ?? payout.user.email.split('@')[0],
+      avatar: payout.user.avatar,
+      joined: payout.user.createdAt,
+      issued: new Date(),
+      txHash: payout.txHash,
+      network: payout.network,
+    });
+    const cid = 'payout-certificate';
+    await sendEmail({
+      to,
+      ...emailTemplates.payoutCertificate(`$${amount.toFixed(2)} ${payout.asset} | PAY-${payout.id.slice(-4).toUpperCase()}`, cid),
+      attachments: [{ filename: `perpeye-payout-certificate-${payout.id.slice(-4).toLowerCase()}.png`, content: png, inlineContentId: cid }],
+    });
+  } catch (err) {
+    logger.error({ err, payoutId: payout.id }, 'Payout certificate email failed');
+    await sendEmail({ to, ...emailTemplates.payoutUpdate('APPROVED', payout.amount.toString()) });
+  }
 }
 
 // Rejecting restores the reserved gross ONCE (unique ledger key) and does not rebase again. The risk state is verified afterwards.

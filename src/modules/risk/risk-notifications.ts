@@ -32,11 +32,13 @@ export async function notifyRiskOutcomes(accountId: string, outcomes: RiskOutcom
 
     const account = await prisma.tradingAccount.findUnique({
       where: { id: accountId },
-      select: { stage: true, user: { select: { email: true } }, plan: { select: { name: true } } },
+      select: { stage: true, user: { select: { email: true } }, plan: { select: { name: true, productKey: true } } },
     });
     if (!account) return;
 
     for (const outcome of relevant) {
+      // A demo pass has no funded stage: the terminal shows it, no challenge-passed / funded emails
+      if (outcome.kind === 'PASSED' && account.plan.productKey === 'DEMO') continue;
       const mail =
         outcome.kind === 'BREACHED'
           ? emailTemplates.accountBreached(account.plan.name, RULE_LABELS[outcome.breach] ?? 'risk limit', account.stage, accountLabel(accountId))

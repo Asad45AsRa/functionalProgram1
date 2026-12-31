@@ -25,6 +25,8 @@ export interface EmailInput {
   html: string;
   type?: SenderType; // default: noreply
   replyTo?: string; // default: support
+  // Files sent with the mail; inlineContentId shows one inside the HTML as <img src="cid:...">
+  attachments?: { filename: string; content: Buffer; inlineContentId?: string }[];
 }
 
 // Sends email through Resend. Without an API key (local development) the
@@ -36,13 +38,21 @@ export async function sendEmail(input: EmailInput): Promise<void> {
   }
   try {
     // The SDK returns API errors instead of throwing (bad key, unverified domain...).
-    const { error } = await resend.emails.send({
-      from: SENDERS[input.type ?? 'noreply'],
-      to: input.to,
-      subject: input.subject,
-      html: input.html,
-      replyTo: input.replyTo ?? SUPPORT_ADDRESS,
-    });
+    const send = () =>
+      resend.emails.send({
+        from: SENDERS[input.type ?? 'noreply'],
+        to: input.to,
+        subject: input.subject,
+        html: input.html,
+        replyTo: input.replyTo ?? SUPPORT_ADDRESS,
+        attachments: input.attachments,
+      });
+    let { error } = await send();
+    // "application_error" = the request never reached Resend (network blip): one retry after a short pause
+    if (error?.name === 'application_error') {
+      await new Promise((r) => setTimeout(r, 1500));
+      ({ error } = await send());
+    }
     // Outside production the subject is logged too, so a blocked sign-in code can still be read while testing.
     if (error) logger.error({ err: error, to: input.to, ...(isProd ? {} : { subject: input.subject }) }, 'Failed to send email');
   } catch (err) {
@@ -144,7 +154,7 @@ interface BrandedEmail {
 
 const brandedLayout = (mail: BrandedEmail): string => {
   const appUrl = env.FRONTEND_URL.replace(/\/$/, '');
-  const image = mail.banner && (/^https?:\/\//.test(mail.banner) ? mail.banner : `${BANNER_BASE_URL}/${mail.banner}`);
+  const image = mail.banner && (/^(https?:\/\/|cid:)/.test(mail.banner) ? mail.banner : `${BANNER_BASE_URL}/${mail.banner}`);
   // Two spans instead of a space, so that copying the code gives the digits only
   const value = mail.isCode && mail.boxValue ? `<span style="margin-right:10px">${mail.boxValue.slice(0, 3)}</span><span>${mail.boxValue.slice(3)}</span>` : mail.boxValue;
   const valueStyle = mail.isCode ? 'font-size:36px;line-height:44px' : 'font-size:20px;line-height:28px';
@@ -333,16 +343,19 @@ export const emailTemplates = {
           })
         : layout(`Payout ${status.toLowerCase()}`, `Your payout request of <b>${escapeHtml(amount)}</b> is now <b>${escapeHtml(status)}</b>.`),
   }),
-  payoutCertificate: (detail: string) => ({
+  // certificate: the attached certificate PNG shown in place of the banner (inline content id)
+  payoutCertificate: (detail: string, certificate?: string) => ({
     type: 'payouts' as SenderType,
     subject: 'Your payout certificate is ready',
     html: brandedLayout({
-      banner: BANNERS.payoutCertificate,
+      banner: certificate ? `cid:${certificate}` : BANNERS.payoutCertificate,
       title: 'Your payout certificate is ready',
-      message: 'Your payout certificate is available. Download it from your dashboard and celebrate your milestone.',
+      message: certificate
+        ? 'Your payout was approved. Here is your payout certificate, also attached to this email. Celebrate your milestone.'
+        : 'Your payout certificate is available. Download it from your dashboard and celebrate your milestone.',
       boxLabel: 'Payout certificate',
       boxValue: escapeHtml(detail),
-      button: { label: 'Download Certificate', path: '/dashboard/payouts' },
+      button: { label: certificate ? 'View Payouts' : 'Download Certificate', path: '/dashboard/payouts' },
     }),
   }),
   totalPayoutCertificate: (total: string) => ({

@@ -8,6 +8,7 @@ import { ApiError } from '../../utils/api-error';
 import { parse } from '../../utils/validate';
 import { verifyPlisioSignature } from './plisio.client';
 import * as service from './payments.service';
+import { resolveDiscount } from './discounts';
 import { loadProducts } from './product-config';
 import { CUSTOM_OPTIONS, FEE_STEP, MAX_ACTIVE_CAPITAL, MAX_ACCOUNT_SIZE, PAYMENT_MAX, PAYMENT_MIN, PRODUCTS, PRODUCT_KEYS, customRange, maxFeeFor, quote } from './checkout-products';
 
@@ -19,6 +20,8 @@ const productBody = z.object({
     .partial()
     .optional(),
 });
+
+const codes = z.object({ coupon: z.string().trim().max(40).optional(), referral: z.string().trim().max(32).optional() });
 
 export async function paymentRoutes(app: FastifyInstance) {
   // Admin product changes apply at once (also with several server instances)
@@ -57,9 +60,17 @@ export async function paymentRoutes(app: FastifyInstance) {
   // Checkout: { product, amount, custom? } (pay what you choose) or { planId } (classic fixed plan)
   app.post('/checkout', { preHandler: requirePortal('TRADER') }, async (req) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
-    if ('product' in raw) return service.createProductCheckout(req.user!.id, parse(productBody, raw));
+    if ('product' in raw) return service.createProductCheckout(req.user!.id, { ...parse(productBody, raw), ...codes.parse(raw) });
     const { planId } = parse(z.object({ planId: z.string().uuid() }), raw);
     return service.createCheckout(req.user!.id, planId);
+  });
+
+  // What the trader will pay with these codes (the checkout computes it again)
+  app.post('/discount', { preHandler: requirePortal('TRADER'), config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+    const body = parse(productBody, req.body);
+    const q = quote(body.product, body.amount, body.custom);
+    const d = await resolveDiscount({ userId: req.user!.id, product: body.product, fee: q.amount, ...codes.parse(req.body) });
+    return { code: d.coupon?.code ?? null, discountPct: d.coupon?.discountPct ?? 0, discount: d.discount, total: d.total };
   });
 
   app.get('/purchases', { preHandler: requirePortal('TRADER') }, async (req) => service.listMyPurchases(req.user!.id));

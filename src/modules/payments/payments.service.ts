@@ -8,6 +8,7 @@ import { toD } from '../../utils/decimal';
 import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
 import { audit } from '../audit/audit.service';
 import { createCommissionForPurchase } from '../affiliates/affiliates.service';
+import { resolveDiscount } from './discounts';
 import { postLedgerEntry } from '../ledger/ledger.service';
 import { createInvoice, fetchInvoiceStatus } from './plisio.client';
 import { buildRuleSnapshot } from '../risk/account-rules';
@@ -75,7 +76,7 @@ function fundedCapError(current: string, requested: number) {
 
 // Pay-what-you-choose checkout: product + fee (+ the Capital Your Way choices) -> purchase with the FROZEN accepted quote -> invoice.
 // The price, size and rules are always computed here; nothing the browser shows is trusted.
-export async function createProductCheckout(userId: string, input: { product: ProductKey; amount: number; custom?: Partial<ProductRules> }) {
+export async function createProductCheckout(userId: string, input: { product: ProductKey; amount: number; custom?: Partial<ProductRules>; coupon?: string; referral?: string }) {
   // Admin kill switch "pause purchases"
   if ((await getSetting('killSwitches')).pausePurchases) throw ApiError.unprocessable('PURCHASES_PAUSED', 'Purchases are paused for a moment. Try again later.');
   const q = quote(input.product, input.amount, input.custom);
@@ -89,16 +90,23 @@ export async function createProductCheckout(userId: string, input: { product: Pr
   }
 
   const plan = await productPlan(q.snapshot);
-  const purchase = await prisma.purchase.create({
-    data: {
-      userId,
-      planId: plan.id,
-      // Free checkout (testing): nothing is paid, so $0 is recorded and no affiliate commission is created
-      amount: freeCheckout ? 0 : q.amount,
-      currency: 'USD',
-      accountSize: q.fundingAmount,
-      productSnapshot: q.snapshot as unknown as P.InputJsonObject,
-    },
+  // Coupon limits are checked and the purchase written under one lock, so a limited coupon cannot be used twice at once
+  const code = String(input.coupon ?? input.referral ?? '').trim().toUpperCase();
+  const { purchase, price } = await prisma.$transaction(async (tx) => {
+    if (code) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'coupon'}))`;
+    const price = await resolveDiscount({ userId, product: input.product, fee: q.amount, coupon: input.coupon, referral: input.referral }, tx);
+    const purchase = await tx.purchase.create({
+      data: {
+        userId,
+        planId: plan.id,
+        // Free checkout (testing): nothing is paid, so $0 is recorded and no affiliate commission is created
+        amount: freeCheckout ? 0 : price.total,
+        currency: 'USD',
+        accountSize: q.fundingAmount,
+        productSnapshot: { ...q.snapshot, ...(price.coupon ? { coupon: price.coupon } : {}), ...(price.referrerId ? { referrerId: price.referrerId } : {}) } as unknown as P.InputJsonObject,
+      },
+    });
+    return { purchase, price };
   });
 
   if (freeCheckout) {
@@ -113,12 +121,25 @@ export async function createProductCheckout(userId: string, input: { product: Pr
     return { purchaseId: purchase.id, free: true as const, account, quote: q };
   }
 
-  const invoice = await createInvoice({
-    orderNumber: purchase.id,
-    orderName: `${q.name} · $${q.fundingAmount.toLocaleString('en-US')} account`,
-    amountUsd: String(q.amount),
-    email: user.email,
-  });
+  // 100% coupon: nothing to pay, so no invoice. Like a paid order it now waits for the administrator.
+  if (price.total <= 0) {
+    await receivePayment(purchase.id);
+    return { purchaseId: purchase.id, free: false as const, pending: true as const, quote: q };
+  }
+
+  let invoice;
+  try {
+    invoice = await createInvoice({
+      orderNumber: purchase.id,
+      orderName: `${q.name} · $${q.fundingAmount.toLocaleString('en-US')} account`,
+      amountUsd: String(price.total),
+      email: user.email,
+    });
+  } catch (err) {
+    // No invoice: release the coupon use
+    await prisma.purchase.update({ where: { id: purchase.id }, data: { status: 'FAILED' } });
+    throw err;
+  }
   await prisma.purchase.update({ where: { id: purchase.id }, data: { plisioTxnId: invoice.txnId, plisioInvoiceUrl: invoice.invoiceUrl } });
   return { purchaseId: purchase.id, free: false as const, invoiceUrl: invoice.invoiceUrl, quote: q };
 }

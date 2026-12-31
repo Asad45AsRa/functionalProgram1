@@ -1,4 +1,5 @@
 import { prisma } from '../../../config/prisma';
+import { couponPurchases } from '../../payments/discounts';
 import { ApiError } from '../../../utils/api-error';
 import { jobRunner, JOB_SCHEDULES } from '../../../jobs/job-registry';
 import { sendEmail, layout } from '../../../services/email.service';
@@ -132,8 +133,13 @@ export const emailLog: ResourceDef = {
 
 // ------------------------------ Coupons and competitions ----------------------------
 
-// Coupons are kept as records (code, discount, limits, expiry). The checkout does not read them yet.
-export const coupons: ResourceDef = storeResource('coupons', {
+// Coupons are kept as records (code, discount, limits, expiry) and applied by payments/discounts.ts.
+// Uses and revenue are counted from the purchases.
+const couponStats = async (row: Row) => {
+  const paid = await prisma.purchase.aggregate({ where: { ...couponPurchases(String(row.code)), status: { in: ['PAID', 'NEEDS_REVIEW'] } }, _count: true, _sum: { amount: true } });
+  return { ...row, uses: paid._count, revenue: toD(paid._sum.amount ?? 0).toNumber() };
+};
+const couponStore = storeResource('coupons', {
   page: 'coupons',
   prefix: 'CP',
   defaults: { status: 'active', uses: 0, revenue: 0, maxUses: 0, perUserLimit: 1, plan: 'All', affiliateCode: '', expiresAt: '' },
@@ -142,6 +148,14 @@ export const coupons: ResourceDef = storeResource('coupons', {
     if (row.discount !== undefined) must(Number(row.discount) > 0 && Number(row.discount) <= 100, 'The discount must be between 1 and 100%.', 400);
   },
 });
+export const coupons: ResourceDef = {
+  ...couponStore,
+  load: async (actor) => Promise.all((await couponStore.load(actor)).map(couponStats)),
+  get: async (id, actor) => {
+    const row = await couponStore.get!(id, actor);
+    return row ? couponStats(row) : null;
+  },
+};
 export const competitions: ResourceDef = storeResource('competitions', { page: 'competitions', prefix: 'CMP', defaults: { status: 'draft', participants: 0, prize: '', scoring: 'Highest return %' } });
 
 // ------------------------------ Notes ----------------------------

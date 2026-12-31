@@ -99,7 +99,9 @@ export async function createCommissionForPurchase(tx: Tx, purchaseId: string) {
     where: { id: purchaseId },
     include: { user: { select: { referredById: true } } },
   });
-  const affiliateId = purchase.user.referredById;
+  // An existing referrer always wins; otherwise the code entered at checkout
+  const entered = (purchase.productSnapshot as { referrerId?: string } | null)?.referrerId;
+  const affiliateId = purchase.user.referredById ?? entered;
   if (!affiliateId || affiliateId === purchase.userId) return; // basic fraud check
   if (toD(purchase.amount).lte(0)) return; // free (test) challenges earn no commission
 
@@ -111,6 +113,8 @@ export async function createCommissionForPurchase(tx: Tx, purchaseId: string) {
   if (!affiliate || affiliate.role !== 'USER' || !affiliate.isActive || affiliate.deletedAt || !affiliate.portals.includes('AFFILIATE')) return;
   const profile = await tx.affiliateProfile.findUnique({ where: { userId: affiliateId } });
   if (profile?.status === 'SUSPENDED') return;
+  // Paid with a code: the buyer now counts as this affiliate's referral
+  if (!purchase.user.referredById) await tx.user.update({ where: { id: purchase.userId }, data: { referredById: affiliateId } });
 
   // One commission decision per referred user at a time, so two purchases cannot both be "the first one"
   await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${purchase.userId}::uuid FOR UPDATE`;

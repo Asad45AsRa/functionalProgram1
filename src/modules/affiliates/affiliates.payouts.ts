@@ -139,7 +139,7 @@ export async function requestWithdrawal(userId: string) {
       const linked = await tx.commission.updateMany({ where: { id: { in: rows.map((r) => r.id) }, status: 'APPROVED', payoutId: null }, data: { payoutId: created.id } });
       if (linked.count !== rows.length) throw ApiError.conflict('Your balance changed while the request was created. Try again.');
 
-      await notify(tx, userId, { type: 'payouts', title: 'Withdrawal requested', body: `Your withdrawal of $${money(total)} is waiting for approval.`, href: AFFILIATE_HREF.payouts });
+      await notify(tx, userId, { type: 'payouts', title: 'Payout Requested', body: `Your payout request of $${money(total)} has been submitted successfully.`, href: AFFILIATE_HREF.payouts });
       await audit({ actorId: userId, action: 'affiliate.payout_requested', entity: 'AffiliatePayout', entityId: created.id, metadata: { amount: total.toFixed(), commissions: rows.length, wallet: shorten(profile.payoutWallet) } }, tx);
       return created;
     },
@@ -218,7 +218,7 @@ export async function approveAffiliatePayout(id: string, adminId: string) {
   const done = await prisma.affiliatePayout.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'APPROVED', reviewedById: adminId, reviewedAt: new Date() } });
   if (done.count === 0) throw ApiError.conflict('This payout was changed by someone else');
   await audit({ actorId: adminId, action: 'affiliate.payout_approved', entity: 'AffiliatePayout', entityId: id, metadata: { amount: p.amount.toString() } });
-  await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Withdrawal approved', body: `Your withdrawal of $${money(p.amount)} was approved and will be sent soon.`, href: AFFILIATE_HREF.payouts });
+  await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Payout Approved', body: `Your payout request of $${money(p.amount)} has been approved.`, href: AFFILIATE_HREF.payouts });
   await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('APPROVED', money(p.amount)), type: 'affiliates' });
 }
 
@@ -260,6 +260,6 @@ export async function markAffiliatePayoutPaid(id: string, adminId: string, txHas
     await tx.commission.updateMany({ where: { payoutId: id, status: 'APPROVED' }, data: { status: 'PAID', paidAt: now } });
     await audit({ actorId: adminId, action: 'affiliate.payout_paid', entity: 'AffiliatePayout', entityId: id, metadata: { txHash: hash, amount: p.amount.toString() } }, tx);
   });
-  await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Payout sent', body: `Your $${money(p.amount)} payout was sent in ${ASSET}.`, href: AFFILIATE_HREF.payouts });
+  await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Payout Completed', body: `Your $${money(p.amount)} payout has been successfully sent via ${ASSET}.`, href: AFFILIATE_HREF.payouts });
   await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('PAID', money(p.amount)), type: 'affiliates' });
 }

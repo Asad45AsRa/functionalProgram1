@@ -324,10 +324,13 @@ export async function updateAffiliate(id: string, input: UpdateAffiliateInput, a
       await syncAchievements(prisma, id, fresh);
       await notify(prisma, id, {
         type: 'commissions',
-        title: 'Your commission terms were updated',
-        body: `You are now Level ${levelNumber(fresh.terms.level)} (${fresh.terms.level}) with ${pctNumber(fresh.terms.commissionPct)}% commission and ${pctNumber(fresh.terms.recurringPct)}% recurring.`,
+        title: 'Commission Rate Updated',
+        body: `Your affiliate commission rate has been updated to ${pctNumber(fresh.terms.commissionPct)}%.`,
         href: AFFILIATE_HREF.commissions,
       });
+    }
+    if (data.status === 'SUSPENDED') {
+      await notify(prisma, id, { type: 'commissions', title: 'Affiliate Account Suspended', body: 'Your affiliate account has been suspended.', href: AFFILIATE_HREF.base });
     }
   }
   return getAffiliate(id);

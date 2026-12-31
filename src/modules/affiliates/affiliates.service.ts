@@ -75,6 +75,19 @@ export function assertActive(profile: Pick<AffiliateProfile, 'status'>) {
 export const notify = (db: Db, userId: string, n: { type: NotificationType; title: string; body: string; href?: string }) =>
   db.affiliateNotification.create({ data: { userId, type: n.type, title: n.title, body: n.body, href: n.href } });
 
+// Titles and texts follow the "Perpeye - Affiliate Dashboard Notifications" sheet (the dashboard picks the icon from the title)
+const LEVEL_UNLOCKED: Record<string, string> = {
+  AXIS: 'Congratulations! You have unlocked the AXIS affiliate level.',
+  ONYX: 'Congratulations! You have advanced to the ONYX affiliate level.',
+  APEX: 'Congratulations! You have achieved APEX, our highest affiliate level.',
+};
+const usdWhole = (v: { toString(): string }) => `$${Number(v.toString()).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+/** "3× 5K Giveaway" -> "You have unlocked 3 × $5,000 trading accounts for your community." */
+function giveawayText(level: string, perk: string | undefined): string {
+  const m = perk?.match(/(\d+)\s*[×x]\s*\$?(\d+(?:\.\d+)?)\s*K/i);
+  return m ? `You have unlocked ${m[1]} × ${usdWhole(Number(m[2]) * 1000)} trading accounts for your community.` : `You have unlocked the ${level} giveaway for your community.`;
+}
+
 // ----------------------------- Commission creation ------------------------------
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', '0.0.0.0', '::']);
@@ -97,7 +110,7 @@ async function detectFlag(db: Db, affiliateId: string, referredId: string): Prom
 export async function createCommissionForPurchase(tx: Tx, purchaseId: string) {
   const purchase = await tx.purchase.findUniqueOrThrow({
     where: { id: purchaseId },
-    include: { user: { select: { referredById: true } } },
+    include: { user: { select: { referredById: true } }, plan: { select: { name: true, accountSize: true } } },
   });
   // An existing referrer always wins; otherwise the code entered at checkout
   const entered = (purchase.productSnapshot as { referrerId?: string } | null)?.referrerId;
@@ -147,9 +160,15 @@ export async function createCommissionForPurchase(tx: Tx, purchaseId: string) {
     },
   });
   await notify(tx, affiliateId, {
+    type: 'referrals',
+    title: 'New Referral Purchase',
+    body: `Your referral purchased a ${usdWhole(purchase.accountSize ?? purchase.plan.accountSize)} ${purchase.plan.name} account.`,
+    href: AFFILIATE_HREF.referrals,
+  });
+  await notify(tx, affiliateId, {
     type: 'commissions',
-    title: 'Commission earned',
-    body: `You earned $${money(amount)} from a ${kind === 'INITIAL' ? 'new' : 'renewal'} purchase.`,
+    title: 'Commission Earned',
+    body: `You earned $${money(amount)} in affiliate commission.`,
     href: AFFILIATE_HREF.commissions,
   });
   await audit(
@@ -168,6 +187,12 @@ export async function rejectCommission(db: Db, commissionId: string, reason: str
   const done = await db.commission.updateMany({ where: { id: commissionId, status: { in: ['PENDING', 'APPROVED'] }, payoutId: null }, data: { status: 'REJECTED', reason } });
   if (done.count === 0) throw ApiError.conflict('The commission changed in the meantime. Reload and try again.');
   await audit({ actorId, action: 'affiliate.commission_rejected', entity: 'Commission', entityId: commissionId, metadata: { reason, amount: c.amount.toString() } }, db);
+  await notify(db, c.affiliateUserId, {
+    type: 'commissions',
+    title: 'Commission Reversed',
+    body: `Your $${money(c.amount)} commission has been reversed${/refund|chargeback/i.test(reason) ? ' due to a refunded purchase' : ''}.`,
+    href: AFFILIATE_HREF.commissions,
+  });
   return db.commission.findUniqueOrThrow({ where: { id: commissionId } });
 }
 
@@ -184,7 +209,7 @@ export const reverseCommissionForPurchase = async (db: Db, purchaseId: string, r
 // Safe to run any time and from several places (job, withdrawal, dashboard): it only moves rows that are due.
 export async function releaseDueCommissions(db: Db, affiliateId?: string): Promise<number> {
   const config = await getAffiliateConfig();
-  const { count } = await db.commission.updateMany({
+  const due = await db.commission.findMany({
     where: {
       status: 'PENDING',
       holdUntil: { lte: new Date() },
@@ -192,9 +217,27 @@ export async function releaseDueCommissions(db: Db, affiliateId?: string): Promi
       ...(affiliateId ? { affiliateUserId: affiliateId } : {}),
       affiliate: { is: { isActive: true, NOT: { affiliateProfile: { is: { status: 'SUSPENDED' } } } } },
     },
-    data: { status: 'APPROVED', releasedAt: new Date() },
+    select: { id: true, affiliateUserId: true, amount: true },
   });
-  return count;
+  const groups = new Map<string, { ids: string[]; total: ReturnType<typeof toD> }>();
+  for (const c of due) {
+    const g = groups.get(c.affiliateUserId) ?? { ids: [], total: ZERO };
+    groups.set(c.affiliateUserId, { ids: [...g.ids, c.id], total: g.total.plus(toD(c.amount)) });
+  }
+  const minimum = toD(config.minPayoutUsd);
+  let released = 0;
+  for (const [userId, g] of groups) {
+    const before = (await getBalances(db, userId)).available;
+    // Only rows still PENDING move, so two runs at once can never release (or announce) the same commission twice
+    const { count } = await db.commission.updateMany({ where: { id: { in: g.ids }, status: 'PENDING' }, data: { status: 'APPROVED', releasedAt: new Date() } });
+    released += count;
+    if (count !== g.ids.length) continue; // another run released some of them first and tells the affiliate
+    await notify(db, userId, { type: 'commissions', title: 'Commission Available', body: `Your $${money(g.total)} commission is now available for withdrawal.`, href: AFFILIATE_HREF.payouts });
+    if (minimum.gt(0) && before.lt(minimum) && before.plus(g.total).gte(minimum)) {
+      await notify(db, userId, { type: 'payouts', title: 'Payout Threshold Reached', body: `You have reached the ${usdWhole(minimum)} minimum withdrawal threshold.`, href: AFFILIATE_HREF.payouts });
+    }
+  }
+  return released;
 }
 
 // -------------------------------- Balances --------------------------------
@@ -217,7 +260,7 @@ export async function getBalances(db: Db, userId: string) {
 
 /** Records every level up to the current one (own referrals or admin) and tells the affiliate about new ones. */
 export async function syncAchievements(db: Db, userId: string, known?: Awaited<ReturnType<typeof loadTerms>>) {
-  const { terms } = known ?? (await loadTerms(db, userId));
+  const { terms, config } = known ?? (await loadTerms(db, userId));
   const reached = AFFILIATE_LEVELS.slice(0, levelNumber(terms.level));
   const have = new Set((await db.affiliateLevelAchievement.findMany({ where: { userId }, select: { level: true } })).map((a) => a.level));
   for (const level of reached) {
@@ -225,20 +268,13 @@ export async function syncAchievements(db: Db, userId: string, known?: Awaited<R
     const source = levelNumber(level) <= levelNumber(terms.autoLevel) ? 'REFERRALS' : 'ADMIN';
     const created = await db.affiliateLevelAchievement.createMany({ data: [{ userId, level, source }], skipDuplicates: true });
     if (created.count === 0) continue; // another request recorded it first
+    await notify(db, userId, { type: 'certificates', title: `${level} Level Unlocked`, body: LEVEL_UNLOCKED[level], href: AFFILIATE_HREF.certificates });
     await notify(db, userId, {
-      type: 'certificates',
-      title: 'Certificate unlocked',
-      body: `Your Level ${levelNumber(level)} certificate is ready to download.`,
-      href: AFFILIATE_HREF.certificates,
+      type: 'giveaways',
+      title: 'Giveaway Reward Unlocked',
+      body: giveawayText(level, config.levels.find((l) => l.level === level)?.perks?.[0]),
+      href: AFFILIATE_HREF.giveaways,
     });
-    if (levelNumber(level) > 1) {
-      await notify(db, userId, {
-        type: 'giveaways',
-        title: 'Giveaway unlocked',
-        body: `The ${level} giveaway is available at your level.`,
-        href: AFFILIATE_HREF.giveaways,
-      });
-    }
   }
 }
 

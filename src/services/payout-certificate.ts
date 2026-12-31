@@ -69,6 +69,16 @@ export async function renderPayoutCertificate(c: CertificateInput): Promise<Buff
   ctx.globalCompositeOperation = 'lighten';
   ctx.drawImage(coin, 254, 61, 350, 281);
   ctx.restore();
+  // Below the light strip the artwork is drawn as is, so the bottom-right corner stays black (Figma) instead of the background glow
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(420, H);
+  ctx.lineTo(W, 276);
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.clip();
+  ctx.drawImage(coin, 254, 61, 350, 281);
+  ctx.restore();
 
   const M = 18;
   const R = W - M;

@@ -24,7 +24,7 @@ async function findAffiliate(code: string) {
 export async function resolveDiscount(input: DiscountInput, db: Tx | typeof prisma = prisma) {
   const referral = clean(input.referral);
   let couponCode = clean(input.coupon);
-  const rows = couponCode || referral ? (await db.adminRecord.findMany({ where: { resource: 'coupons' } })).map((r) => r.data as unknown as Coupon) : [];
+  const rows = couponCode || referral ? (await db.adminRecord.findMany({ where: { resource: 'coupons' } })).map((r) => ({ ...(r.data as unknown as Coupon), status: r.status })) : [];
   const expired = (c: Coupon) => !!c.expiresAt && Date.now() > Date.parse(`${String(c.expiresAt).slice(0, 10)}T23:59:59.999Z`);
   const fitsPlan = (c: Coupon) => !c.plan || c.plan === 'All' || c.plan === PRODUCTS[input.product].name;
 

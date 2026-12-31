@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { env, isProd } from '../../config/env';
+import { logger } from '../../config/logger';
 import { prisma } from '../../config/prisma';
 import { requirePortal } from '../../middleware/auth';
 import { recordWebhook } from '../admin/console/console.record';
@@ -25,8 +26,10 @@ const codes = z.object({ coupon: z.string().trim().max(40).optional(), referral:
 
 export async function paymentRoutes(app: FastifyInstance) {
   // Admin product changes apply at once (also with several server instances)
-  app.addHook('onReady', loadProducts);
-  app.addHook('preHandler', loadProducts);
+  // If the database cannot be read, the last loaded values (at first the code defaults) stay in use
+  const refreshProducts = () => loadProducts().catch((err) => logger.warn({ err }, 'Product settings could not be loaded'));
+  app.addHook('onReady', refreshProducts);
+  app.addHook('preHandler', refreshProducts);
 
   // Public: the products that can be bought now (disabled ones are left out), fee range / step, limits, Capital Your Way options
   app.get('/products', async () => ({

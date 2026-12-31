@@ -367,14 +367,15 @@ components:
     ProductSnapshot:
       type: object
       description: The accepted quote frozen on the purchase. Activation builds the account from this only; later product changes never alter it.
-      required: [product, version, name, fee, multiplier, accountSize, stage, profitTargetPct, dailyLossPct, maxDrawdownPct, profitSplitPct, grossExposureMultiple, maxLeverage, quotedAt]
+      required: [product, version, name, fee, multiplier, accountSize, maxAccountSize, stage, profitTargetPct, dailyLossPct, maxDrawdownPct, profitSplitPct, grossExposureMultiple, maxLeverage, quotedAt]
       properties:
         product: { $ref: '#/components/schemas/CheckoutProductKey' }
         version: { type: integer, description: Product rule version. }
         name: { type: string }
         fee: { type: integer }
         multiplier: { type: number }
-        accountSize: { type: number, maximum: 200000 }
+        accountSize: { type: number }
+        maxAccountSize: { type: number, description: 'Ceiling in force when quoted (admin setting).' }
         stage: { type: string, enum: [CHALLENGE, FUNDED] }
         profitTargetPct: { type: number }
         dailyLossPct: { type: number }
@@ -432,12 +433,13 @@ components:
           description: Enabled products only.
           items:
             type: object
-            required: [key, version, name, multiplier, maxFee, challenge, stage, rules, exposure]
+            required: [key, version, name, multiplier, baseMultiplier, maxFee, challenge, stage, rules, exposure]
             properties:
               key: { $ref: '#/components/schemas/CheckoutProductKey' }
               version: { type: integer }
               name: { type: string }
               multiplier: { description: 'Number, or { min, max } for CUSTOM.' }
+              baseMultiplier: { type: number, description: 'CUSTOM: multiplier of the default choices.' }
               maxFee: { description: 'Integer, or { min, max } for CUSTOM (depends on the choices; the quote returns the exact one).' }
               challenge: { type: boolean }
               stage: { type: string, enum: [CHALLENGE, FUNDED] }

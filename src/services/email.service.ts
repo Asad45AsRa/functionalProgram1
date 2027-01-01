@@ -12,6 +12,7 @@ const SENDERS = {
   affiliates: 'Perpeye Affiliates <affiliates@perpeye.xyz>',
   partnerships: 'Perpeye Partnerships <partnerships@perpeye.xyz>',
   security: 'Perpeye Security <security@perpeye.xyz>',
+  info: 'Perpeye <info@perpeye.xyz>',
 };
 
 export type SenderType = keyof typeof SENDERS;
@@ -31,10 +32,10 @@ export interface EmailInput {
 
 // Sends email through Resend. Without an API key (local development) the
 // email is printed to the log instead, so you can copy verification links.
-export async function sendEmail(input: EmailInput): Promise<void> {
+export async function sendEmail(input: EmailInput): Promise<boolean> {
   if (!resend) {
     logger.info({ to: input.to, subject: input.subject, html: input.html }, 'EMAIL (not sent, no RESEND_API_KEY)');
-    return;
+    return true;
   }
   try {
     // The SDK returns API errors instead of throwing (bad key, unverified domain...).
@@ -55,9 +56,11 @@ export async function sendEmail(input: EmailInput): Promise<void> {
     }
     // Outside production the subject is logged too, so a blocked sign-in code can still be read while testing.
     if (error) logger.error({ err: error, to: input.to, ...(isProd ? {} : { subject: input.subject }) }, 'Failed to send email');
+    return !error;
   } catch (err) {
     // Email problems must never break the main flow.
     logger.error({ err, to: input.to }, 'Failed to send email');
+    return false;
   }
 }
 
@@ -136,6 +139,15 @@ const BANNERS = {
   giveaway: 'Anewgiveaway.png',
   offer: 'Exclusiveoffer.png',
   winner: 'Congratulationsyuwon.png',
+  commissionPaid: 'Commissionsuccessfullypaid.png',
+  affiliateSuspended: 'AffiliateAccountSuspended.png',
+  affiliateCertificate: 'AffiliateCertificate.png',
+  challengeCertificate: 'ChallengePassed1.png',
+  demoActive: 'YourDemoisactive.png',
+  demoPassed: 'Demopassedsuccessfully.png',
+  demoBreached: 'Yourdemohasbeenbreached.png',
+  lifetimeMilestone: 'LifetimePayoutMilestone.png',
+  payoutSubmitted: 'PayoutRequestSubmitted.png',
 };
 
 interface BrandedEmail {
@@ -144,6 +156,7 @@ interface BrandedEmail {
   message: string;
   boxLabel?: string;
   boxValue?: string;
+  rows?: [label: string, value: string][]; // several labelled lines in one box (values must already be escaped)
   marketing?: boolean; // footer with "Manage email preferences"
   tagline?: string; // white line under the message
   notice?: string; // gold line under the box
@@ -171,9 +184,12 @@ ${value ? `<div style="margin-top:26px"><div style="display:inline-block;min-wid
 ${mail.boxLabel ? `<div style="color:#A0A0A0;font-size:13px;line-height:18px;margin-bottom:4px">${mail.boxLabel}</div>` : ''}
 <div style="color:#99804A;font-weight:600;${valueStyle}">${value}</div>
 </div></div>` : ''}
+${mail.rows?.length ? `<div style="margin-top:26px"><div style="display:inline-block;min-width:280px;max-width:100%;background:#1B1A14;padding:8px 22px;text-align:left">
+${mail.rows.map(([label, text]) => `<div style="padding:8px 0"><div style="color:#A0A0A0;font-size:13px;line-height:18px">${label}</div><div style="color:#99804A;font-weight:600;font-size:17px;line-height:24px;word-break:break-word">${text}</div></div>`).join('')}
+</div></div>` : ''}
 ${mail.notice ? `<p style="color:#99804A;font-size:16px;line-height:22px;margin:30px 0 0">${mail.notice}</p>` : ''}
 ${mail.boxNote ? `<p style="color:#A0A0A0;font-size:16px;line-height:22px;max-width:460px;margin:0 auto">${mail.boxNote}</p>` : ''}
-${mail.button ? `<div style="margin-top:32px">${goldButton(mail.button.label, `${appUrl}${mail.button.path}`)}</div>` : ''}
+${mail.button ? `<div style="margin-top:32px">${goldButton(mail.button.label, /^(mailto:|https?:\/\/)/.test(mail.button.path) ? mail.button.path : `${appUrl}${mail.button.path}`)}</div>` : ''}
 ${mail.marketing ? `<p style="font-size:12px;margin:32px 0 0"><a href="mailto:${SUPPORT_ADDRESS}?subject=Unsubscribe" style="color:#8A8A8A">Manage email preferences</a></p>` : ''}
 </div></div>`;
 };
@@ -185,6 +201,7 @@ const ANNOUNCEMENT_TOPICS = {
   Giveaway: { banner: BANNERS.giveaway, boxLabel: 'Giveaway', button: 'Enter Giveaway', marketing: true },
   'Exclusive offer': { banner: BANNERS.offer, boxLabel: 'Your offer', button: 'View Offer', marketing: true },
   'Custom banner': { banner: undefined, boxLabel: 'Details', button: 'Open Dashboard', marketing: true },
+  'General message': { banner: undefined, boxLabel: 'Details', button: 'Open Dashboard', marketing: false },
 };
 export type AnnouncementTopic = keyof typeof ANNOUNCEMENT_TOPICS;
 export const isAnnouncementTopic = (value: unknown): value is AnnouncementTopic => Object.prototype.hasOwnProperty.call(ANNOUNCEMENT_TOPICS, String(value));
@@ -444,18 +461,157 @@ export const emailTemplates = {
       button: { label: 'View Dashboard', path: '/dashboard' },
     }),
   }),
+  // ----- Affiliate account -----
+  affiliateSuspended: (name: string, affiliateId: string, reason: string) => ({
+    type: 'affiliates' as SenderType,
+    subject: 'Important Update Regarding Your Affiliate Account',
+    html: brandedLayout({
+      banner: BANNERS.affiliateSuspended,
+      title: 'Affiliate Account Suspended',
+      message: `Hi ${escapeHtml(name)}, your Perpeye affiliate account has been suspended following a review of your affiliate activity. Access to affiliate program features may be restricted while your account is suspended.`,
+      rows: [
+        ['Affiliate ID', escapeHtml(affiliateId)],
+        ['Account status', 'Suspended'],
+        ['Reason', escapeHtml(reason)],
+      ],
+      boxNote: 'If you believe this is an error or would like more information, please contact our support team.',
+      button: { label: 'Contact Support', path: `mailto:${SUPPORT_ADDRESS}` },
+    }),
+  }),
+  affiliateCertificate: (name: string, affiliateId: string, level: string, issuedOn: string) => ({
+    type: 'affiliates' as SenderType,
+    subject: 'Your Perpeye Affiliate Certificate Is Ready',
+    html: brandedLayout({
+      banner: BANNERS.affiliateCertificate,
+      title: 'Affiliate Certificate',
+      message: `Congratulations, ${escapeHtml(name)}! We’re pleased to recognize you as a Perpeye affiliate. Your official certificate is attached to this email as a record of your partnership with Perpeye.`,
+      rows: [
+        ['Affiliate name', escapeHtml(name)],
+        ['Affiliate ID', escapeHtml(affiliateId)],
+        ['Level', escapeHtml(level)],
+        ['Issued on', escapeHtml(issuedOn)],
+      ],
+      tagline: 'Thank you for being part of the Perpeye community.',
+      button: { label: 'View Certificates', path: '/affiliates/dashboard/certificates' },
+    }),
+  }),
+  commissionPaid: (detail: string) => ({
+    type: 'affiliates' as SenderType,
+    subject: 'Commission successfully paid',
+    html: brandedLayout({
+      banner: BANNERS.commissionPaid,
+      title: 'Commission successfully paid',
+      message: 'Your commission withdrawal has been processed. View the payment record in your affiliate dashboard.',
+      boxLabel: 'Commission paid',
+      boxValue: escapeHtml(detail),
+      button: { label: 'View Payment', path: '/affiliates/dashboard/payouts' },
+    }),
+  }),
+  // ----- Trader certificates and payouts -----
+  challengePassCertificate: (name: string, account: string, plan: string, passedOn: string) => ({
+    type: 'noreply' as SenderType,
+    subject: 'Congratulations! You Passed Your Perpeye Challenge',
+    html: brandedLayout({
+      banner: BANNERS.challengeCertificate,
+      title: 'Challenge Passed',
+      message: `Congratulations, ${escapeHtml(name)}! You have successfully passed your ${escapeHtml(plan)} challenge by meeting its profit target and all applicable challenge requirements. Your official challenge pass certificate is attached to this email.`,
+      rows: [
+        ['Trading account', escapeHtml(account)],
+        ['Challenge', escapeHtml(plan)],
+        ['Result', 'Passed'],
+        ['Passed on', escapeHtml(passedOn)],
+      ],
+      button: { label: 'View Dashboard', path: '/dashboard' },
+    }),
+  }),
+  payoutSubmitted: (name: string, requestId: string, amount: string, network: string) => ({
+    type: 'payouts' as SenderType,
+    subject: 'We Received Your Payout Request',
+    html: brandedLayout({
+      banner: BANNERS.payoutSubmitted,
+      title: 'Payout Request Submitted',
+      message: `Hi ${escapeHtml(name)}, your payout request has been submitted successfully and is awaiting processing. We’ll notify you by email when there is an update to your request.`,
+      rows: [
+        ['Request ID', escapeHtml(requestId)],
+        ['Requested amount', escapeHtml(amount)],
+        ['Network', escapeHtml(network)],
+        ['Status', 'Pending review'],
+      ],
+      button: { label: 'View Payout Status', path: '/dashboard/payouts' },
+    }),
+  }),
+  lifetimeMilestone: (name: string, milestone: string, total: string, latest: string, date: string) => ({
+    type: 'payouts' as SenderType,
+    subject: `Your Perpeye Lifetime Payouts Reached ${milestone}`,
+    html: brandedLayout({
+      banner: BANNERS.lifetimeMilestone,
+      title: 'Lifetime Payout Milestone',
+      message: `Congratulations, ${escapeHtml(name)}! You’ve reached a new payout milestone with Perpeye. Your cumulative completed payouts are now ${escapeHtml(total)}.`,
+      rows: [
+        ['Lifetime payouts', escapeHtml(total)],
+        ['Latest completed payout', escapeHtml(latest)],
+        ['Milestone date', escapeHtml(date)],
+      ],
+      button: { label: 'View Payout Dashboard', path: '/dashboard/payouts' },
+    }),
+  }),
+  // ----- Demo accounts -----
+  demoActive: (account: string) => ({
+    type: 'noreply' as SenderType,
+    subject: 'Your demo account is active',
+    html: brandedLayout({
+      banner: BANNERS.demoActive,
+      title: 'Your Demo Is Active',
+      message: 'Your free demo account is ready. It trades with virtual money, so open the terminal and practise under the challenge rules.',
+      boxLabel: 'Demo account',
+      boxValue: escapeHtml(account),
+      button: { label: 'Open Terminal', path: '/terminal' },
+    }),
+  }),
+  demoPassed: (account: string) => ({
+    type: 'noreply' as SenderType,
+    subject: 'You passed your demo',
+    html: brandedLayout({
+      banner: BANNERS.demoPassed,
+      title: 'Demo Passed Successfully',
+      message: 'Congratulations! You reached the profit target on your demo account. A demo uses virtual money and does not unlock a funded account or payouts.',
+      boxLabel: 'Demo account',
+      boxValue: escapeHtml(account),
+      button: { label: 'View Challenges', path: '/challenges' },
+    }),
+  }),
+  demoBreached: (account: string, ruleLabel: string) => ({
+    type: 'noreply' as SenderType,
+    subject: 'Your demo account has been breached',
+    html: brandedLayout({
+      banner: BANNERS.demoBreached,
+      title: 'Your Demo Has Been Breached',
+      message: `Your demo account ${escapeHtml(account)} reached the ${escapeHtml(ruleLabel)}. Trading on this demo is now closed. No real money was involved.`,
+      boxLabel: 'Breach reason',
+      boxValue: escapeHtml(ruleLabel),
+      button: { label: 'View Dashboard', path: '/dashboard' },
+    }),
+  }),
   // Written by staff in Admin > Announcements
-  announcement: (a: { topic: AnnouncementTopic; title: string; body: string; highlight?: string; bannerUrl?: string }) => {
+  announcement: (a: {
+    topic: AnnouncementTopic;
+    title: string;
+    body: string;
+    highlight?: string;
+    bannerUrl?: string;
+    certificate?: { banner: string; rows: [string, string][]; path: string };
+  }) => {
     const t = ANNOUNCEMENT_TOPICS[a.topic];
     return {
       subject: a.title,
       html: brandedLayout({
-        banner: a.bannerUrl || t.banner,
+        banner: a.bannerUrl || t.banner || a.certificate?.banner,
         title: escapeHtml(a.title),
         message: escapeHtml(a.body).replace(/\r?\n/g, '<br>'),
         boxLabel: t.boxLabel,
         boxValue: a.highlight ? escapeHtml(a.highlight) : undefined,
-        button: { label: t.button, path: '/dashboard' },
+        rows: a.certificate?.rows.map(([label, value]): [string, string] => [label, escapeHtml(value)]),
+        button: { label: t.button, path: a.certificate?.path ?? '/dashboard' },
         marketing: t.marketing,
       }),
     };

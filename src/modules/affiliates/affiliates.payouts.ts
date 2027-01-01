@@ -261,5 +261,5 @@ export async function markAffiliatePayoutPaid(id: string, adminId: string, txHas
     await audit({ actorId: adminId, action: 'affiliate.payout_paid', entity: 'AffiliatePayout', entityId: id, metadata: { txHash: hash, amount: p.amount.toString() } }, tx);
   });
   await notify(prisma, p.affiliateUserId, { type: 'payouts', title: 'Payout Completed', body: `Your $${money(p.amount)} payout has been successfully sent via ${ASSET}.`, href: AFFILIATE_HREF.payouts });
-  await sendEmail({ to: p.affiliate.email, ...emailTemplates.payoutUpdate('PAID', money(p.amount)), type: 'affiliates' });
+  await sendEmail({ to: p.affiliate.email, ...emailTemplates.commissionPaid(`$${money(p.amount)} ${p.asset} | ${new Date().toISOString().slice(0, 10)}`) });
 }

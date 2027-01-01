@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { startDemo } from './demo.service';
+import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
 import { z } from 'zod';
 import { requirePortal } from '../../middleware/auth';
 import { ApiError } from '../../utils/api-error';
@@ -117,6 +118,10 @@ export async function tradingRoutes(app: FastifyInstance) {
   // Free demo account: returns the active demo, or opens one (admin "demo" settings). 201 when a new one was created.
   app.post('/demo', writeLimit, async (req, reply) => {
     const { account, created } = await startDemo(req.user!.id);
+    if (created) {
+      const detail = `${accountLabel(account.id)} | $${Number(account.startingBalance).toLocaleString('en-US')}`;
+      void sendEmail({ to: req.user!.email, ...emailTemplates.demoActive(detail) });
+    }
     return reply.code(created ? 201 : 200).send({ account, created });
   });
 

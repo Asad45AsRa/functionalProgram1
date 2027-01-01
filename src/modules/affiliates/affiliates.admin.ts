@@ -331,6 +331,11 @@ export async function updateAffiliate(id: string, input: UpdateAffiliateInput, a
     }
     if (data.status === 'SUSPENDED') {
       await notify(prisma, id, { type: 'commissions', title: 'Affiliate Account Suspended', body: 'Your affiliate account has been suspended.', href: AFFILIATE_HREF.base });
+      const user = await prisma.user.findUnique({ where: { id }, select: { email: true, username: true } });
+      if (user) {
+        const name = data.name ?? profile.name ?? user.username ?? user.email.split('@')[0];
+        void sendEmail({ to: user.email, ...emailTemplates.affiliateSuspended(String(name), `AF-${id.slice(-4).toUpperCase()}`, String(data.suspendReason)) });
+      }
     }
   }
   return getAffiliate(id);

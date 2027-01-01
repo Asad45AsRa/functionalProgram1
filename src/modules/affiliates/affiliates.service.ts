@@ -16,6 +16,7 @@ import {
   resolveTerms,
   type AffiliateConfig,
 } from './affiliates.rules';
+import { sendAffiliateCertificateEmail } from '../../services/certificate-mail';
 
 // =====================================================================
 // Affiliate core: settings, profile, level + rates, commission creation (called by payments),
@@ -268,6 +269,7 @@ export async function syncAchievements(db: Db, userId: string, known?: Awaited<R
     const source = levelNumber(level) <= levelNumber(terms.autoLevel) ? 'REFERRALS' : 'ADMIN';
     const created = await db.affiliateLevelAchievement.createMany({ data: [{ userId, level, source }], skipDuplicates: true });
     if (created.count === 0) continue; // another request recorded it first
+    void sendAffiliateCertificateEmail(userId, level);
     await notify(db, userId, { type: 'certificates', title: `${level} Level Unlocked`, body: LEVEL_UNLOCKED[level], href: AFFILIATE_HREF.certificates });
     await notify(db, userId, {
       type: 'giveaways',

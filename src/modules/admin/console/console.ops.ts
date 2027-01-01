@@ -61,7 +61,7 @@ export async function replyToTicket(ticketId: string, body: Row, actorEmail: str
 const announcementStore = storeResource('announcements', {
   page: 'announcements',
   prefix: 'ANN',
-  defaults: { status: 'draft', reads: 0, type: 'info', audience: 'All Traders', scheduledAt: '', expiresAt: '', publishedAt: '', emailTopic: 'No email', sender: 'noreply@perpeye.xyz', emailStatus: '' },
+  defaults: { status: 'draft', reads: 0, type: 'info', audience: 'All Traders', scheduledAt: '', expiresAt: '', publishedAt: '', emailTopic: 'No email', sender: 'noreply@perpeye.xyz', certificate: 'None', recipientEmail: '', emailStatus: '' },
   beforeSave: (row, _a, isNew) => prepareAnnouncement(row, isNew),
   actions: {
     publish: { run: async (a) => {

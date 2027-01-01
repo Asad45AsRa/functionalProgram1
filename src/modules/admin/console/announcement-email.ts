@@ -3,6 +3,7 @@ import { env } from '../../../config/env';
 import { logger } from '../../../config/logger';
 import { prisma } from '../../../config/prisma';
 import { emailTemplates, isAnnouncementTopic, sendBulkEmail, sendEmail, type SenderType } from '../../../services/email.service';
+import { buildCertificate, CERTIFICATE_CHOICES, type CertificateKind } from '../../../services/certificate-mail';
 import { must, store, type Row } from './console.core';
 
 // =====================================================================
@@ -14,7 +15,14 @@ const RESOURCE = 'announcements';
 const BANNER_RESOURCE = 'email-banners';
 const MAX_BANNER_BYTES = 700_000;
 
-const senderOf = (row: Row): SenderType => (String(row.sender).startsWith('support@') ? 'support' : 'noreply');
+const ONE_ADDRESS = 'One email address';
+
+const senderOf = (row: Row): SenderType => {
+  const sender = String(row.sender);
+  return sender.startsWith('support@') ? 'support' : sender.startsWith('info@') ? 'info' : 'noreply';
+};
+
+const certificateOf = (row: Row): CertificateKind | null => CERTIFICATE_CHOICES[String(row.certificate)] ?? null;
 
 // Stores an uploaded banner (data URL) and returns the public address used inside the email
 async function saveBanner(dataUrl: string): Promise<string> {
@@ -42,10 +50,12 @@ export async function prepareAnnouncement(row: Row, isNew: boolean): Promise<voi
   const upload = String(row.bannerImage ?? '');
   delete row.bannerImage;
   if (upload) row.bannerUrl = await saveBanner(upload);
+  if (row.audience === ONE_ADDRESS) must(/^\S+@\S+\.\S+$/.test(String(row.recipientEmail ?? '').trim()), 'Enter the recipient email address.', 400);
+  if (certificateOf(row) && row.emailTopic !== undefined) must(isAnnouncementTopic(row.emailTopic), 'Choose an email topic to send a certificate.', 400);
   if (isNew) must(row.emailTopic !== 'Custom banner' || !!row.bannerUrl, 'Upload a banner image for a custom email.', 400);
 }
 
-const emailOf = (row: Row) =>
+const emailOf = (row: Row, certificate?: { banner: string; rows: [string, string][]; path: string }) =>
   isAnnouncementTopic(row.emailTopic)
     ? emailTemplates.announcement({
         topic: row.emailTopic,
@@ -53,14 +63,28 @@ const emailOf = (row: Row) =>
         body: String(row.body ?? ''),
         highlight: String(row.emailHighlight ?? ''),
         bannerUrl: String(row.bannerUrl ?? ''),
+        certificate,
       })
     : null;
 
+// One email with the recipient's own certificate attached. 'skipped' = this person has not earned that certificate.
+async function sendWithCertificate(row: Row, to: string, kind: CertificateKind): Promise<'sent' | 'failed' | 'skipped'> {
+  const certificate = await buildCertificate(kind, { email: to });
+  if (!certificate) return 'skipped';
+  const ok = await sendEmail({ to, ...emailOf(row, certificate)!, type: senderOf(row), attachments: [certificate.attachment] });
+  return ok ? 'sent' : 'failed';
+}
+
 // Admin > "Send test email": one copy, nothing is marked as sent
 export async function sendAnnouncementTest(row: Row, to: string): Promise<void> {
-  const mail = emailOf(row);
-  must(!!mail, 'Choose an email topic for this announcement first.', 400);
-  await sendEmail({ to, ...mail!, type: senderOf(row) });
+  must(!!emailOf(row), 'Choose an email topic for this announcement first.', 400);
+  const kind = certificateOf(row);
+  if (kind) {
+    const result = await sendWithCertificate(row, to, kind);
+    must(result !== 'skipped', 'This address has not earned that certificate. Send the test to an account that has it.', 400);
+    return;
+  }
+  await sendEmail({ to, ...emailOf(row)!, type: senderOf(row) });
 }
 
 async function recipientsOf(audience: string): Promise<string[]> {
@@ -93,9 +117,30 @@ async function deliver(row: Row): Promise<void> {
   const id = String(row.id);
   try {
     const mail = emailOf(row)!;
-    const to = await recipientsOf(String(row.audience));
-    const { sent, failed } = await sendBulkEmail(to.map((email) => ({ to: email, ...mail, type: senderOf(row) })));
-    await store.update(RESOURCE, id, { emailStatus: failed ? `sent ${sent}, failed ${failed}` : `sent ${sent}` });
+    const to = row.audience === ONE_ADDRESS ? [String(row.recipientEmail).trim().toLowerCase()] : await recipientsOf(String(row.audience));
+    const kind = certificateOf(row);
+    let sent = 0;
+    let failed = 0;
+    let skipped = 0;
+    if (kind) {
+      // Attachments cannot go in a batch: one personal email at a time, paced under the provider's request limit
+      for (const email of to) {
+        const result = await sendWithCertificate(row, email, kind).catch((err) => {
+          logger.error({ err, announcementId: id }, 'Certificate email failed');
+          return 'failed' as const;
+        });
+        if (result === 'skipped') skipped++;
+        else {
+          if (result === 'sent') sent++;
+          else failed++;
+          await new Promise((resolve) => setTimeout(resolve, 600));
+        }
+      }
+    } else {
+      ({ sent, failed } = await sendBulkEmail(to.map((email) => ({ to: email, ...mail, type: senderOf(row) }))));
+    }
+    const emailStatus = [`sent ${sent}`, failed && `failed ${failed}`, skipped && `no certificate ${skipped}`].filter(Boolean).join(', ');
+    await store.update(RESOURCE, id, { emailStatus });
   } catch (err) {
     logger.error({ err, announcementId: id }, 'Announcement email failed');
     await store.update(RESOURCE, id, { emailStatus: 'failed' }).catch(() => undefined);

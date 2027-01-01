@@ -1,6 +1,7 @@
 import { logger } from '../../config/logger';
 import { prisma } from '../../config/prisma';
 import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
+import { sendChallengeCertificateEmail } from '../../services/certificate-mail';
 import { getSetting } from '../settings/settings.service';
 
 // =====================================================================
@@ -37,8 +38,15 @@ export async function notifyRiskOutcomes(accountId: string, outcomes: RiskOutcom
     if (!account) return;
 
     for (const outcome of relevant) {
-      // A demo pass has no funded stage: the terminal shows it, no challenge-passed / funded emails
-      if (outcome.kind === 'PASSED' && account.plan.productKey === 'DEMO') continue;
+      // Demo accounts have their own emails (a demo pass has no funded stage and no certificate)
+      if (account.plan.productKey === 'DEMO') {
+        const demoMail =
+          outcome.kind === 'BREACHED'
+            ? emailTemplates.demoBreached(accountLabel(accountId), RULE_LABELS[outcome.breach] ?? 'risk limit')
+            : emailTemplates.demoPassed(accountLabel(accountId));
+        await sendEmail({ to: account.user.email, ...demoMail });
+        continue;
+      }
       const mail =
         outcome.kind === 'BREACHED'
           ? emailTemplates.accountBreached(account.plan.name, RULE_LABELS[outcome.breach] ?? 'risk limit', account.stage, accountLabel(accountId))
@@ -47,6 +55,7 @@ export async function notifyRiskOutcomes(accountId: string, outcomes: RiskOutcom
 
       // A pass also created the funded account: both funded emails follow
       if (outcome.kind === 'PASSED') {
+        await sendChallengeCertificateEmail(accountId);
         const funded = await prisma.tradingAccount.findUnique({ where: { id: outcome.fundedAccountId }, select: { startingBalance: true } });
         const detail = `${accountLabel(outcome.fundedAccountId)}${funded ? ` | $${Number(funded.startingBalance).toLocaleString('en-US')}` : ''}`;
         await sendEmail({ to: account.user.email, ...emailTemplates.fundedQualified(detail) });

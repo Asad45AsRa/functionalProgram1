@@ -6,6 +6,7 @@ import { ApiError } from '../../utils/api-error';
 import { sha256 } from '../../utils/crypto';
 import { Decimal, toD, ZERO } from '../../utils/decimal';
 import { accountLabel, emailTemplates, sendEmail } from '../../services/email.service';
+import { formatDate } from '../../services/certificate-mail';
 import { renderPayoutCertificate } from '../../services/payout-certificate';
 import { audit } from '../audit/audit.service';
 import { postLedgerEntry } from '../ledger/ledger.service';
@@ -44,8 +45,17 @@ const PAYOUT_CERTIFICATE_EMAILS: boolean = false;
 // Best effort emails: the payout is already saved, so a mail problem must not fail the request
 async function sendPayoutRequestedEmail(userId: string, payoutId: string, input: { amount: Decimal; asset: string }) {
   try {
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
-    await sendEmail({ to: user.email, ...emailTemplates.payoutRequested(`$${input.amount.toFixed(2)} ${input.asset} | PAY-${payoutId.slice(-4).toUpperCase()}`) });
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true, username: true } });
+    const { network } = await prisma.payout.findUniqueOrThrow({ where: { id: payoutId }, select: { network: true } });
+    await sendEmail({
+      to: user.email,
+      ...emailTemplates.payoutSubmitted(
+        user.username ?? user.email.split('@')[0],
+        `PAY-${payoutId.slice(-4).toUpperCase()}`,
+        `$${input.amount.toFixed(2)} ${input.asset}`,
+        network === 'ARBITRUM' ? 'Arbitrum One' : network,
+      ),
+    });
   } catch (err) {
     logger.error({ err, payoutId }, 'Payout request email failed');
   }
@@ -58,6 +68,28 @@ async function sendPayoutCertificateEmails(userId: string, to: string, detail: s
     await sendEmail({ to, ...emailTemplates.totalPayoutCertificate(`$${toD(total._sum.amount ?? 0).toFixed(2)}`) });
   } catch (err) {
     logger.error({ err, userId }, 'Payout certificate email failed');
+  }
+}
+
+// Lifetime payout totals that get a congratulation email. Only completed (CONFIRMED) payouts count.
+const LIFETIME_PAYOUT_MILESTONES = [1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000];
+
+async function sendLifetimeMilestoneEmail(userId: string, payoutId: string, amount: Decimal) {
+  try {
+    const sum = await prisma.payout.aggregate({ where: { userId, status: 'CONFIRMED' }, _sum: { amount: true } });
+    const total = toD(sum._sum.amount ?? 0);
+    const before = total.minus(amount);
+    // The highest milestone this payout crossed (one email, even when it crossed several)
+    const milestone = [...LIFETIME_PAYOUT_MILESTONES].reverse().find((m) => before.lt(m) && total.gte(m));
+    if (!milestone) return;
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true, username: true } });
+    const usd = (value: number) => `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    await sendEmail({
+      to: user.email,
+      ...emailTemplates.lifetimeMilestone(user.username ?? user.email.split('@')[0], usd(milestone), usd(total.toNumber()), usd(amount.toNumber()), formatDate(new Date())),
+    });
+  } catch (err) {
+    logger.error({ err, payoutId }, 'Lifetime payout milestone email failed');
   }
 }
 
@@ -383,5 +415,6 @@ export async function confirmPayout(id: string, adminId: string) {
     await audit({ actorId: adminId, action: 'payout.confirmed', entity: 'Payout', entityId: id, metadata: chain ? { ...chain } : undefined }, tx);
   });
   await sendEmail({ to: payout.user.email, ...emailTemplates.payoutUpdate('CONFIRMED', payout.amount.toString()) });
+  await sendLifetimeMilestoneEmail(payout.userId, id, toD(payout.amount));
   if (PAYOUT_CERTIFICATE_EMAILS) await sendPayoutCertificateEmails(payout.userId, payout.user.email, `$${toD(payout.amount).toFixed(2)} ${payout.asset}`);
 }

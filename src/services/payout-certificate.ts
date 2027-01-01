@@ -11,7 +11,7 @@ const SCALE = 2;
 const FONT = 'NeueMontreal';
 
 let assets: Promise<{ bg: Image; coin: Image; signature: Image }> | null = null;
-const loadAssets = () =>
+export const loadAssets = () =>
   (assets ??= (async () => {
     GlobalFonts.registerFromPath(path.join(ASSETS, 'NeueMontreal-Regular.otf'), FONT);
     const [bg, coin, signature] = await Promise.all(['bg.svg', 'coin.png', 'signature.png'].map((f) => loadImage(path.join(ASSETS, f))));
@@ -44,6 +44,7 @@ export interface CertificateInput {
   issued: Date;
   txHash: string | null;
   network: string;
+  lifetime?: boolean; // lifetime payouts certificate (no account tag or transaction)
 }
 
 // Presets only (auth schema allows /images/... paths); 80px copies live in assets/certificate/avatars
@@ -91,18 +92,25 @@ export async function renderPayoutCertificate(c: CertificateInput): Promise<Buff
   };
 
   // Account tag with a gold bar, QR (on-chain proof) under it
-  ctx.font = `6.5px ${FONT}`;
-  const tagW = ctx.measureText(c.accountLabel).width + 10;
-  const tagBg = ctx.createLinearGradient(R - tagW, 0, R, 0);
-  tagBg.addColorStop(0, 'rgba(153,128,74,0.3)');
-  tagBg.addColorStop(1, 'rgba(153,128,74,0)');
-  ctx.fillStyle = tagBg;
-  ctx.fillRect(R - tagW, 20, tagW, 12);
-  ctx.fillStyle = '#99804A';
-  ctx.fillRect(R - tagW, 20, 1, 12);
-  text(c.accountLabel, R - 2, 28.5, 6.5, '#FFFFFF', 'right');
-  ctx.drawImage(qr, R - 46, 38, 46, 46);
-  text('PAYOUT CERTIFICATE', M, 99.5, 17, '#FFFFFF');
+  if (c.lifetime) {
+    ctx.drawImage(qr, R - 46, 20, 46, 46);
+    text('LIFETIME PAYOUTS', M, 81, 8, '#C9B27A');
+    text('CERTIFICATE OF ACHIEVEMENT', M, 99.5, 17, '#FFFFFF');
+  } else {
+    ctx.font = `6.5px ${FONT}`;
+    const tagW = ctx.measureText(c.accountLabel).width + 10;
+    const tagBg = ctx.createLinearGradient(R - tagW, 0, R, 0);
+    tagBg.addColorStop(0, 'rgba(153,128,74,0.3)');
+    tagBg.addColorStop(1, 'rgba(153,128,74,0)');
+    ctx.fillStyle = tagBg;
+    ctx.fillRect(R - tagW, 20, tagW, 12);
+    ctx.fillStyle = '#99804A';
+    ctx.fillRect(R - tagW, 20, 1, 12);
+    text(c.accountLabel, R - 2, 28.5, 6.5, '#FFFFFF', 'right');
+    ctx.drawImage(qr, R - 46, 38, 46, 46);
+    text('PAYOUT CERTIFICATE', M, 99.5, 17, '#FFFFFF');
+
+  }
 
   // Amount: white fading to gold
   const big = money(c.amount);
@@ -129,10 +137,12 @@ export async function renderPayoutCertificate(c: CertificateInput): Promise<Buff
   }
   text(c.name.toUpperCase(), avatar ? M + d + 4 : M, 218, 18.5, '#FFFFFF');
 
-  const cols: [string, string][] = [
-    ['JOINED', c.joined ? dmy(c.joined) : '—'],
-    ['ISSUED', dmy(c.issued)],
-  ];
+  const cols: [string, string][] = c.lifetime
+    ? [['ISSUED', dmy(c.issued)]]
+    : [
+        ['JOINED', c.joined ? dmy(c.joined) : '—'],
+        ['ISSUED', dmy(c.issued)],
+      ];
   let x = M;
   cols.forEach(([label, value], i) => {
     const w = Math.max(text(label, x, 245.5, 7, 'rgba(255,255,255,0.5)'), text(value, x, 258, 9.5, '#FFFFFF'));
@@ -157,12 +167,15 @@ export async function renderPayoutCertificate(c: CertificateInput): Promise<Buff
     text(`TX ${c.txHash.slice(0, 6)}...${c.txHash.slice(-4)}`.toUpperCase(), M, 317, 6.5, 'rgba(255,255,255,0.5)');
   }
   // Founder signature over a thin line, title under it
-  const sx = 90;
-  const sw = 58.5;
-  ctx.drawImage(signature, sx + 5, 285, 50, (50 * 62) / 149);
-  ctx.fillStyle = 'rgba(255,255,255,0.2)';
-  ctx.fillRect(sx, 306.3, sw, 0.5);
-  text('FOUNDER & CEO', sx + sw / 2, 317, 6.5, 'rgba(255,255,255,0.5)', 'center');
+  if (c.lifetime) ctx.drawImage(signature, M, 285, 60, (60 * 62) / 149);
+  else {
+    const sx = 90;
+    const sw = 58.5;
+    ctx.drawImage(signature, sx + 5, 285, 50, (50 * 62) / 149);
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillRect(sx, 306.3, sw, 0.5);
+    text('FOUNDER & CEO', sx + sw / 2, 317, 6.5, 'rgba(255,255,255,0.5)', 'center');
+  }
   text('perpeye.xyz', R, 319.5, 8, '#FFFFFF', 'right');
   return canvas.encode('png');
 }
